@@ -1,0 +1,3 @@
+# CS439 Fall 2026 Final-Project: NYC Restaurants and Inspections Scores
+## This project consists of related visualizations that contribute to a snapshot of the dining scene in New York City, namely with restaurants inspection results and cuisine types.
+Note: The data sourced for this project was accessed on 11/16/2026 from [here](https://data.cityofnewyork.us/Health/DOHMH-New-York-City-Restaurant-Inspection-Results/43nn-pn8j/about_data). Only active restaurants at the time of the data posting are included in the dataset and inspection dates starting on 07/27/2010 (when restaurant letter grading began). The GeoJSON file for the NYC borough map was sourced from [here](https://data.cityofnewyork.us/City-Government/Borough-Boundaries/gthc-hcne/about_data).
