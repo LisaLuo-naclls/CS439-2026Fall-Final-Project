@@ -3,7 +3,7 @@ Distribution of cuisine types per borough (Nathan).
 
 Place this file in the visualizations/ folder of the repo.
 
-Run on its own:   python cuisine_distribution.py
+Run on its own:   python -m visualizations.cuisine_distribution
 Use in main app:  from visualizations import cuisine_distribution
                   panel = cuisine_distribution.build_panel(tab_frame, df)
                   panel.pack(fill="both", expand=True)
@@ -32,6 +32,7 @@ from tkinter import ttk
 
 import numpy as np
 import pandas as pd
+from data.inspection_data import load_inspection_data
 import matplotlib.patheffects as path_effects
 from matplotlib.patches import Polygon
 from matplotlib.path import Path
@@ -46,24 +47,15 @@ MAX_LABEL_LEN = 24  # cuisine names longer than this get cut off with "..."
 
 # Paths to the data, built from this file's location so it works from any folder
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
-ALL_CSV = os.path.join(DATA_DIR, "all_inspections.csv")
-PART1 = ALL_CSV + ".part1"
-PART2 = ALL_CSV + ".part2"
-
 COLUMNS = ["CAMIS", "BORO", "CUISINE DESCRIPTION", "INSPECTION DATE"]
 
 
-def load_data():
+def prepare_data(df):
     """
-    Load the inspection history ONCE and return a slim DataFrame with one row
-    per restaurant per inspection date, sorted oldest to newest.
+    Return a slim DataFrame with one row per restaurant per inspection date,
+    sorted oldest to newest. Accepts the shared, already-loaded full history.
     """
-    if os.path.exists(ALL_CSV):
-        df = pd.read_csv(ALL_CSV, usecols=COLUMNS, dtype={"BORO": str})
-    else:  # the repo stores the file as two halves; glue the bytes back together
-        with open(PART1, "rb") as f1, open(PART2, "rb") as f2:
-            raw = f1.read() + f2.read()
-        df = pd.read_csv(io.BytesIO(raw), usecols=COLUMNS, dtype={"BORO": str})
+    df = df[COLUMNS].copy()
 
     # >>> BORO == 0 FILTER #1 of 2 (comment out the next line to keep them) <<<
     df = df[df["BORO"].isin(BOROUGHS[1:])]  # removes the BORO == 0 rows
@@ -78,6 +70,11 @@ def load_data():
     df = df.drop_duplicates(subset=["CAMIS", "INSPECTION DATE"], keep="last")
     df = df.sort_values("INSPECTION DATE")
     return df
+
+
+def load_data():
+    """Load the source files directly when this visualization runs alone."""
+    return prepare_data(load_inspection_data())
 
 
 # ----------------------------------------------------------------------

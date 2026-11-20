@@ -10,7 +10,7 @@ Or load once in the main app:
     panel = violation_distribution.build_panel(tab_frame, violations_df)
 
 Run separately:
-    python visualizations/violation_distribution.py
+    python -m visualizations.violation_distribution
 
 This module needs all violation records, not recent_inspections.csv
 """
@@ -27,12 +27,8 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Patch
 import numpy as np
 import pandas as pd
+from data.inspection_data import DATA_DIR, load_inspection_data
 
-
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-FULL_CSV = DATA_DIR / "all_inspections.csv"
-PART1 = DATA_DIR / "all_inspections.csv.part1"
-PART2 = DATA_DIR / "all_inspections.csv.part2"
 
 REQUIRED = [
     "CAMIS", "BORO", "INSPECTION DATE", "INSPECTION TYPE",
@@ -79,28 +75,6 @@ SHORT_NAMES = {
 }
 
 
-def _read_source(data_dir: Path) -> pd.DataFrame:
-
-    full = data_dir / "all_inspections.csv"
-    part1 = data_dir / "all_inspections.csv.part1"
-    part2 = data_dir / "all_inspections.csv.part2"
-
-    if full.is_file():
-        source = full
-    elif part1.is_file() and part2.is_file():
-        source = io.BytesIO(part1.read_bytes() + part2.read_bytes())
-    else:
-        raise FileNotFoundError(
-            "Could not find all_inspections.csv or both .part1/.part2 files "
-            f"in {data_dir}. Do not substitute recent_inspections.csv."
-        )
-
-    return pd.read_csv(
-        source, usecols=REQUIRED, low_memory=False,
-        dtype={"CAMIS": "string", "VIOLATION CODE": "string"},
-    )
-
-
 def prepare_data(raw_df: pd.DataFrame) -> pd.DataFrame:
     """Return ONE row per unique violation citation in an inspection.
 
@@ -142,7 +116,7 @@ def prepare_data(raw_df: pd.DataFrame) -> pd.DataFrame:
 
 def load_data(data_dir: Path | str = DATA_DIR) -> pd.DataFrame:
     """Load and clean the complete inspection history once."""
-    return prepare_data(_read_source(Path(data_dir)))
+    return prepare_data(load_inspection_data(data_dir))
 
 
 def filter_data(
