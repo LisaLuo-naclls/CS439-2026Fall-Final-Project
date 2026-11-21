@@ -25,6 +25,6 @@ if __name__ == "__main__":
     split_file("all_inspections.csv")
     
     # to merge file
-    # df = merge_file("inspected_restaurants.csv.part1", "inspected_restaurants.csv.part2")
+    # df = merge_file("all_inspections.csv.part1", "all_inspections.csv.part2")
     # print(df.head())
     pass
