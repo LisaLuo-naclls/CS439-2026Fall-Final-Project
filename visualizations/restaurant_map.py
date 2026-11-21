@@ -1,7 +1,7 @@
 """Interactive NYC restaurant inspection bubble map.
 
 Run from the repository root:
-    python -m pip install pandas numpy geopandas matplotlib PyQt6
+    python -m pip install pandas numpy geopandas matplotlib
     python visualizations/restaurant_map.py
 
 Reads data/all_inspections.csv, or automatically joins its .part1/.part2
@@ -10,6 +10,12 @@ Choose a borough and cuisine, then adjust the maximum inspection score.
 Release the slider to apply it. The rightmost "All scores" position includes
 restaurants with missing scores. Higher scores mean more penalty points.
 Hover near a bubble to see its name, cuisine, inspection date, and full score.
+
+Tkinter tab integration:
+    panel = restaurant_map.build_panel(tab_frame, inspection_df)
+    panel.pack(fill="both", expand=True)
+The optional DataFrame must include CAMIS, BORO, DBA, CUISINE DESCRIPTION,
+INSPECTION DATE, Latitude, Longitude, and SCORE. Omit it to load data here.
 """
 
 import io
@@ -40,6 +46,12 @@ def load_map_data(csv_path=CSV_PATH):
         # Join raw bytes because a split may fall in the middle of a CSV row.
         source = io.BytesIO(part1.read_bytes() + part2.read_bytes())
     data = pd.read_csv(source, dtype={"CAMIS": "string"}, low_memory=False)
+    return prepare_data(data)
+
+
+def prepare_data(data):
+    """Derive one mapped restaurant per ID from shared inspection history."""
+    data = data.copy()
     required = {
         "CAMIS", "BORO", "DBA", "CUISINE DESCRIPTION",
         "INSPECTION DATE", "Latitude", "Longitude", "SCORE",
@@ -48,7 +60,7 @@ def load_map_data(csv_path=CSV_PATH):
     if missing:
         raise ValueError(f"Missing columns: {', '.join(sorted(missing))}")
 
-    data["CAMIS"] = data["CAMIS"].str.strip()
+    data["CAMIS"] = data["CAMIS"].astype("string").str.strip()
     data["BORO"] = data["BORO"].astype("string").str.strip()
     data["inspection_date"] = pd.to_datetime(
         data["INSPECTION DATE"], format="mixed", errors="coerce"
@@ -242,113 +254,113 @@ class RestaurantHover:
         self.background = None
 
 
-def create_restaurant_map_widget(map_data, boroughs):
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
-
-    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+def build_panel(parent, df=None):
+    """Return a Tkinter panel using shared raw history or locally loaded data."""
+    import tkinter as tk
+    from tkinter import ttk
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
     from matplotlib.figure import Figure
 
-    widget = QWidget()
-    layout = QVBoxLayout(widget)
-    layout.setContentsMargins(12, 10, 12, 12)
-    layout.setSpacing(8)
-    dropdown = QComboBox()
-    dropdown.addItem("All boroughs", None)
-    for borough in ("Bronx", "Brooklyn", "Manhattan", "Queens", "Staten Island"):
-        dropdown.addItem(borough, borough)
-    cuisine_names = map_data["CUISINE DESCRIPTION"].astype("string").str.strip()
-    cuisine_dropdown = QComboBox()
-    cuisine_dropdown.addItem("All cuisines", None)
-    for cuisine in sorted(cuisine_names.dropna().unique(), key=str.casefold):
-        if cuisine:
-            cuisine_dropdown.addItem(cuisine, cuisine)
-
-    filters = QHBoxLayout()
-    filters.addWidget(QLabel("Borough"))
-    filters.addWidget(dropdown)
-    filters.addSpacing(12)
-    filters.addWidget(QLabel("Cuisine"))
-    filters.addWidget(cuisine_dropdown)
-    filters.addStretch()
-    layout.addLayout(filters)
-
-    scores = map_data["score"].dropna()
-    # Reserve one extra slider position for all scores, including missing values.
-    all_scores = ceil(scores.max()) + 1 if not scores.empty else 0
-    score_slider = QSlider(Qt.Orientation.Horizontal)
-    score_slider.setMaximumWidth(360)
-    score_slider.setRange(0, all_scores)
-    score_slider.setValue(all_scores)
-    score_slider.setEnabled(not scores.empty)
-    score_slider.setTracking(False)
-    score_label = QLabel()
-    score_label.setMinimumWidth(80)
-
-    def show_score_limit(value):
-        score_label.setText("All scores" if value == all_scores else f"≤ {value}")
-
-    score_row = QHBoxLayout()
-    score_row.addWidget(QLabel("Maximum inspection score"))
-    score_row.addWidget(score_slider, 1)
-    score_row.addWidget(score_label)
-    score_row.addStretch(2)
-    layout.addLayout(score_row)
-
-    figure = Figure(layout="tight")
-    canvas = FigureCanvasQTAgg(figure)
-    layout.addWidget(canvas, 1)
-    ax = figure.subplots()
-    borough_names = map_data["BORO"].str.casefold()
-    cursor = None
-
-    def update_map():
-        nonlocal cursor
-        borough = dropdown.currentData()
-        cuisine = cuisine_dropdown.currentData()
-        score_limit = score_slider.value()
-        show_score_limit(score_limit)
-        matches = pd.Series(True, index=map_data.index)
-        if borough is not None:
-            matches &= borough_names.eq(borough.casefold()).fillna(False)
-        if cuisine is not None:
-            matches &= cuisine_names.eq(cuisine).fillna(False)
-        if score_limit != all_scores:
-            matches &= map_data["score"].le(score_limit).fillna(False)
-        # Disconnect the previous hover handler before replacing the plotted points.
-        if cursor is not None:
-            cursor.remove()
-        ax.clear()
-        cursor = draw_restaurant_map(ax, map_data.loc[matches], boroughs)
-        canvas.draw_idle()
-
-    dropdown.currentIndexChanged.connect(update_map)
-    cuisine_dropdown.currentIndexChanged.connect(update_map)
-    score_slider.sliderMoved.connect(show_score_limit)
-    score_slider.valueChanged.connect(update_map)
-    update_map()
-    return widget
-
-
-def main():
-    from PyQt6.QtWidgets import QApplication
-
-    if not BOUNDARY_PATH.is_file():
-        raise FileNotFoundError(
-            f"Download the NYC Borough Boundaries GeoJSON and save it as {BOUNDARY_PATH}"
-        )
+    map_data = load_map_data() if df is None else prepare_data(df)
     boroughs = gpd.read_file(BOUNDARY_PATH)
     if boroughs.empty or boroughs.crs is None:
         raise ValueError("The borough boundary file must contain geometry and a CRS.")
     boroughs = boroughs.to_crs("EPSG:4326")
 
-    map_data = load_map_data(CSV_PATH)
-    app = QApplication([])
-    widget = create_restaurant_map_widget(map_data, boroughs)
-    widget.setWindowTitle("NYC Restaurant Inspection Scores")
-    widget.resize(900, 750)
-    widget.show()
-    app.exec()
+    frame = ttk.Frame(parent, padding=(12, 10))
+    controls = ttk.Frame(frame)
+    controls.pack(fill="x", pady=(0, 8))
+    ttk.Label(controls, text="Borough").pack(side="left", padx=(0, 6))
+    borough_var = tk.StringVar(value="All boroughs")
+    borough_dropdown = ttk.Combobox(
+        controls, textvariable=borough_var, state="readonly", width=16,
+        values=["All boroughs", "Bronx", "Brooklyn", "Manhattan", "Queens", "Staten Island"],
+    )
+    borough_dropdown.pack(side="left", padx=(0, 18))
+
+    cuisine_names = map_data["CUISINE DESCRIPTION"].astype("string").str.strip()
+    cuisines = sorted((name for name in cuisine_names.dropna().unique() if name),
+                      key=str.casefold)
+    ttk.Label(controls, text="Cuisine").pack(side="left", padx=(0, 6))
+    cuisine_var = tk.StringVar(value="All cuisines")
+    cuisine_dropdown = ttk.Combobox(
+        controls, textvariable=cuisine_var, values=["All cuisines"] + cuisines,
+        state="readonly", width=28,
+    )
+    cuisine_dropdown.pack(side="left")
+
+    scores = map_data["score"].dropna()
+    # The extra position includes missing scores as well as every numeric score.
+    all_scores = ceil(scores.max()) + 1 if not scores.empty else 0
+    score_row = ttk.Frame(frame)
+    score_row.pack(fill="x", pady=(0, 8))
+    ttk.Label(score_row, text="Maximum inspection score").pack(side="left", padx=(0, 8))
+    score_var = tk.DoubleVar(value=all_scores)
+    score_text = tk.StringVar(value="All scores")
+    score_slider = ttk.Scale(
+        score_row, from_=0, to=all_scores, variable=score_var,
+        orient="horizontal", length=360,
+    )
+    score_slider.pack(side="left", padx=(0, 8))
+    ttk.Label(score_row, textvariable=score_text, width=12).pack(side="left")
+    if scores.empty:
+        score_slider.state(["disabled"])
+
+    figure = Figure(figsize=(9, 6), layout="tight")
+    canvas = FigureCanvasTkAgg(figure, master=frame)
+    canvas.get_tk_widget().pack(fill="both", expand=True)
+    ax = figure.subplots()
+    borough_names = map_data["BORO"].str.casefold()
+    hover = None
+
+    def show_score_limit(value):
+        limit = round(float(value))
+        score_text.set("All scores" if limit == all_scores else f"<= {limit}")
+
+    def update_map(event=None):
+        nonlocal hover
+        limit = round(score_var.get())
+        show_score_limit(limit)
+        matches = pd.Series(True, index=map_data.index)
+        if borough_var.get() != "All boroughs":
+            matches &= borough_names.eq(borough_var.get().casefold()).fillna(False)
+        if cuisine_var.get() != "All cuisines":
+            matches &= cuisine_names.eq(cuisine_var.get()).fillna(False)
+        if limit != all_scores:
+            matches &= map_data["score"].le(limit).fillna(False)
+        # Remove old event handlers before replacing points and the cached background.
+        if hover is not None:
+            hover.remove()
+        ax.clear()
+        hover = draw_restaurant_map(ax, map_data.loc[matches], boroughs)
+        canvas.draw_idle()
+
+    def apply_score(event=None):
+        score_var.set(round(score_var.get()))
+        update_map()
+
+    def cleanup(event):
+        if event.widget is frame and hover is not None:
+            hover.remove()
+
+    borough_dropdown.bind("<<ComboboxSelected>>", update_map)
+    cuisine_dropdown.bind("<<ComboboxSelected>>", update_map)
+    score_slider.configure(command=show_score_limit)
+    score_slider.bind("<ButtonRelease-1>", apply_score)
+    score_slider.bind("<KeyRelease>", apply_score)
+    frame.bind("<Destroy>", cleanup, add="+")
+    update_map()
+    return frame
+
+
+def main():
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.title("NYC Restaurant Inspection Scores")
+    root.geometry("1000x750")
+    build_panel(root).pack(fill="both", expand=True)
+    root.mainloop()
 
 
 if __name__ == "__main__":

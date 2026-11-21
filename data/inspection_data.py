@@ -9,6 +9,7 @@ from data.split_file import merge_file
 DATA_DIR = Path(__file__).resolve().parent
 INSPECTION_COLUMNS = [
     "CAMIS",
+    "DBA",
     "BORO",
     "CUISINE DESCRIPTION",
     "INSPECTION DATE",
@@ -16,6 +17,9 @@ INSPECTION_COLUMNS = [
     "VIOLATION CODE",
     "VIOLATION DESCRIPTION",
     "CRITICAL FLAG",
+    "Latitude",
+    "Longitude",
+    "SCORE",
 ]
 
 

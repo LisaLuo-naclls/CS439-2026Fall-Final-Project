@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from data.inspection_data import load_inspection_data
-from visualizations import cuisine_distribution, violation_distribution
+from visualizations import cuisine_distribution, restaurant_map, violation_distribution
 
 
 APP_TITLE = "NYC Restaurant Inspections"
@@ -59,7 +59,10 @@ class VisualizationApp:
             lambda parent: violation_distribution.build_panel(parent, self.violation_data),
         )
         self._add_placeholder("Scores by borough")
-        self._add_placeholder("Restaurant ratings")
+        self._add_panel(
+            "Restaurant map",
+            lambda parent: restaurant_map.build_panel(parent, self.inspection_data),
+        )
         self._add_placeholder("Inspection trends")
 
     def _add_panel(self, title, build_panel):
