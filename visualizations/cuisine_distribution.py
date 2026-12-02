@@ -4,30 +4,24 @@ Distribution of cuisine types per borough (Nathan).
 Place this file in the visualizations/ folder of the repo.
 
 Run on its own:   python cuisine_distribution.py
-Use in main app:  from visualizations import cuisine_distribution
-                  panel = cuisine_distribution.build_panel(tab_frame, df)
-                  panel.pack(fill="both", expand=True)
+Use in main app:  main.py calls prepare_data(raw_df) once, then
+                  build_panel(parent, prepared_df).pack(fill="both", expand=True)
 
-Expects the inspection history in data/all_inspections.csv (or the
-all_inspections.csv.part1 / .part2 files). Load it ONCE with load_data().
-
-How the year works: picking year Y shows every restaurant using its most
-recent inspection in year Y or earlier. A restaurant whose latest inspection
-was in 2026 therefore still appears under 2015 if it was inspected in 2015.
-"All years" uses each restaurant's most recent inspection overall.
-
-Borough is chosen by clicking a small map (data/Borough_Boundaries_*.geojson).
-Click a borough to select it; click it again, or click the water, for all.
-The chart starts on the top 10 cuisines; scroll (wheel or scrollbar) for more.
-
-CUISINE FOCUS MODE: click a bar (or type in the search box) to pick one cuisine.
-The map then shades each borough by that cuisine's share of its restaurants
-(or count), and the chart ranks the five boroughs. Press Esc or "Clear" to leave.
-main.py calls prepare_data(raw_df) once, then build_panel(parent, prepared_df).
-NOTE: the dataset only contains restaurants that are active today, so older
-years only show restaurants that survived to today.
+HOW IT WORKS
+  * Click a borough on the small map to filter by it (click it again, or the
+    water, for all boroughs).
+  * The chart starts on the top 10 cuisines; scroll (wheel or scrollbar) for more.
+  * Year: picking year Y shows every restaurant using its most recent
+    inspection in year Y or earlier. "All years" uses each restaurant's latest
+    inspection overall. The dataset only contains restaurants that are active
+    today, so older years only show restaurants that survived to today.
+  * CUISINE FOCUS: click a bar (or type in the search box) to pick one cuisine.
+    The map then colors each borough by that cuisine's count (or share) on a
+    fixed scale, and the chart ranks the five boroughs.
+    Press Esc or "Clear" to leave focus mode. "Reset all" restores everything.
 """
 
+import functools
 import glob
 import io
 import json
@@ -37,19 +31,21 @@ import tkinter as tk
 from tkinter import ttk
 
 import matplotlib
+import matplotlib.patheffects as path_effects
 import numpy as np
 import pandas as pd
-import matplotlib.patheffects as path_effects
+from matplotlib import font_manager, transforms
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.colors import to_hex
+from matplotlib.figure import Figure
 from matplotlib.patches import Polygon
 from matplotlib.path import Path
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.figure import Figure
-from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.ticker import FuncFormatter, MaxNLocator  # noqa: F401
 
 BOROUGHS = ["All", "Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Island"]
 
 TOP_N = 10          # always show exactly this many bar slots
-MAX_LABEL_LEN = 24  # cuisine names longer than this get cut off with "..."
+MAX_LABEL_LEN = 26  # cuisine names longer than this get cut off with "..."
 
 # Paths to the data, built from this file's location so it works from any folder
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
@@ -59,7 +55,49 @@ PART2 = ALL_CSV + ".part2"
 
 COLUMNS = ["CAMIS", "BORO", "CUISINE DESCRIPTION", "INSPECTION DATE"]
 
+# ----------------------------------------------------------------------
+# Look and feel (one place to change colors and fonts)
+# ----------------------------------------------------------------------
+FOCUS_CMAP = matplotlib.colormaps["YlOrRd"]   # the color scale used in focus mode
 
+BG = "#FFFFFF"            # background of the whole panel
+INK = "#2B2622"           # main text
+INK_SOFT = "#6F665F"      # secondary text
+INK_FAINT = "#A39A93"     # hints and footers
+ACCENT = to_hex(FOCUS_CMAP(0.60))        # bars and the selected borough
+ACCENT_HOVER = to_hex(FOCUS_CMAP(0.30))  # borough under the mouse
+MAP_BASE = "#EFEAE4"      # borough that is not selected
+FOCUS_ZERO = "#E4DFDA"    # borough with none of the focused cuisine
+OUTLINE = "#2B2622"       # outline of the selected borough in focus mode
+
+
+_r, _g, _b = FOCUS_CMAP(0.60)[:3]
+ACCENT_TEXT = "white" if (0.299 * _r + 0.587 * _g + 0.114 * _b) < 0.5 else INK
+
+
+def _pick_font():
+    available = {f.name for f in font_manager.fontManager.ttflist}
+    for name in ("Segoe UI", "SF Pro Text", "Helvetica Neue", "Arial", "DejaVu Sans"):
+        if name in available:
+            return name
+    return "DejaVu Sans"
+
+
+FONT = _pick_font()
+
+
+def _with_font(func):
+    """Draw with our font without touching matplotlib's global settings."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with matplotlib.rc_context({"font.family": FONT}):
+            return func(*args, **kwargs)
+    return wrapper
+
+
+# ----------------------------------------------------------------------
+# Data
+# ----------------------------------------------------------------------
 def prepare_data(raw):
     """
     Turn the shared raw inspection DataFrame (as loaded by the main app) into
@@ -102,16 +140,88 @@ def load_data():
     return prepare_data(raw)
 
 
+def _snapshot(df, year=None):
+    """
+    One row per restaurant: its most recent inspection in `year` or earlier
+    (df is sorted oldest to newest, so keep="last" is the latest one).
+    """
+    data = df if year is None else df[df["YEAR"] <= year]
+    data = data.drop_duplicates(subset="CAMIS", keep="last")
+
+    # >>> BORO == 0 FILTER #2 of 2 (comment out the next line to keep them) <<<
+    data = data[data["BORO"].isin(BOROUGHS[1:])]  # removes the BORO == 0 rows
+    return data
+
+
+def compute_counts(df, borough="All", year=None):
+    """Cuisine counts for the selection, largest first, plus the restaurant total."""
+    data = _snapshot(df, year)
+    if borough != "All":
+        data = data[data["BORO"] == borough]
+    return data["CUISINE DESCRIPTION"].value_counts(), len(data)
+
+
+def compute_borough_stats(df, cuisine, year=None):
+    """
+    For one cuisine: a DataFrame indexed by the five boroughs with columns
+    count (restaurants of that cuisine), total (all restaurants) and
+    share (count / total).
+    """
+    data = _snapshot(df, year)
+    boroughs = BOROUGHS[1:]
+    total = data.groupby("BORO").size().reindex(boroughs, fill_value=0)
+    count = (data[data["CUISINE DESCRIPTION"] == cuisine]
+             .groupby("BORO").size().reindex(boroughs, fill_value=0))
+    share = (count / total.where(total > 0)).fillna(0.0)
+    return pd.DataFrame({"count": count, "total": total, "share": share})
+
+
+def focus_order(stats, metric="count"):
+    """Boroughs from highest to lowest on the chosen metric (ties: map order)."""
+    return list(stats[metric].sort_values(ascending=False, kind="stable").index)
+
+
+# ----------------------------------------------------------------------
+# Fixed color scales for cuisine focus mode
+# ----------------------------------------------------------------------
+# They do NOT depend on the chosen cuisine, so the same color always means the
+# same value (1.6% looks different from 25% for every cuisine). The caps come
+# from the real data: the highest borough share of any cuisine is about 24%
+# and the highest count about 2,400.
+FOCUS_SCALES = {
+    "share": {
+        "norm": lambda v: math.sqrt(v / 0.25),  # square root keeps small shares apart
+        "ticks": [(0, "0"), (0.01, "1%"), (0.05, "5%"), (0.10, "10%"),
+                  (0.15, "15%"), (0.25, "25%+")],
+        "title": "Share of the borough's restaurants",
+        "caption": "Same scale for all cuisines (square root)  |  gray = none",
+    },
+    "count": {
+        "norm": lambda v: math.log1p(v) / math.log1p(2500),  # log: counts span 1 to 2,400
+        "ticks": [(1, "1"), (10, "10"), (100, "100"), (1000, "1k"), (2500, "2.5k+")],
+        "title": "Number of restaurants",
+        "caption": "Same scale for all cuisines (log)  |  gray = none",
+    },
+}
+FOCUS_T_MIN = 0.12  # use the colormap from 0.12 to 1.0 (skip the near-white end)
+
+
+def focus_color(value, metric):
+    """
+    Color for a value on the fixed focus scale.
+    Returns (rgba color, is_dark) where is_dark says to use white text on it.
+    """
+    if value <= 0:
+        return FOCUS_ZERO, False
+    t = min(max(FOCUS_SCALES[metric]["norm"](value), 0.0), 1.0)
+    rgba = FOCUS_CMAP(FOCUS_T_MIN + (1 - FOCUS_T_MIN) * t)
+    luminance = 0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]
+    return rgba, luminance < 0.5
+
+
 # ----------------------------------------------------------------------
 # Clickable borough map
 # ----------------------------------------------------------------------
-BAR_COLOR = "#4C78A8"
-MAP_BASE = "#DDE4EC"       # normal borough
-MAP_HOVER = "#A9C4DF"      # mouse is over it
-MAP_SELECTED = BAR_COLOR   # chosen borough
-FOCUS_CMAP = matplotlib.colormaps["YlOrRd"]  # warm scale, so it never looks like
-                                              # the blue "selected" color
-FOCUS_ZERO = "#E9E9E9"                        # boroughs with none of the cuisine
 MAX_POINTS_PER_SHAPE = 250  # simplify outlines so hovering stays smooth
 MIN_SHAPE_AREA = 2e-6       # drop tiny islands (square degrees)
 
@@ -160,44 +270,9 @@ def load_borough_shapes():
             if area < MIN_SHAPE_AREA:
                 continue
             step = max(1, len(ring) // MAX_POINTS_PER_SHAPE)
-            ring = ring[::step]
-            rings.append(ring)
+            rings.append(ring[::step])
         shapes[name] = rings
     return shapes
-
-
-# Fixed color scales for cuisine focus mode. They do NOT depend on the chosen
-# cuisine, so the same color always means the same value (1.6% looks different
-# from 25% for every cuisine). The caps come from the real data: the highest
-# borough share of any cuisine is about 24% and the highest count about 2,400.
-FOCUS_SCALES = {
-    "share": {
-        "norm": lambda v: math.sqrt(v / 0.25),  # square root: keeps small shares apart
-        "ticks": [(0, "0"), (0.01, "1%"), (0.05, "5%"), (0.10, "10%"),
-                  (0.15, "15%"), (0.25, "25%+")],
-        "caption": "Same scale for all cuisines (square root)  |  gray = none",
-    },
-    "count": {
-        "norm": lambda v: math.log1p(v) / math.log1p(2500),  # log: counts span 1 to 2,400
-        "ticks": [(1, "1"), (10, "10"), (100, "100"),
-                  (1000, "1k"), (2500, "2.5k+")],
-        "caption": "Same scale for all cuisines (log)  |  gray = none",
-    },
-}
-FOCUS_T_MIN = 0.12  # use the colormap from 0.12 to 1.0 (skip the near-white end)
-
-
-def focus_color(value, metric):
-    """
-    Color for a value on the fixed focus scale.
-    Returns (rgba color, is_dark) where is_dark says to use white text on it.
-    """
-    if value <= 0:
-        return FOCUS_ZERO, False
-    t = min(max(FOCUS_SCALES[metric]["norm"](value), 0.0), 1.0)
-    rgba = FOCUS_CMAP(FOCUS_T_MIN + (1 - FOCUS_T_MIN) * t)
-    luminance = 0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]
-    return rgba, luminance < 0.5
 
 
 class BoroughMap:
@@ -207,16 +282,18 @@ class BoroughMap:
     borough again, or clicking the water, goes back to "All".
     Calls on_select(name) whenever the selection changes ("All" or a borough).
 
-    Normal mode: the selected borough is filled dark blue.
-    Focus mode (set_focus): boroughs are shaded by a value (e.g. the share of
-    one cuisine) and the selected borough gets a thick dark outline instead.
+    Normal mode: the selected borough is filled with the accent color.
+    Focus mode (set_focus): boroughs are colored by a value (e.g. how many
+    Korean restaurants) on a fixed scale, and the selected borough gets a thick
+    dark outline instead.
     """
 
+    @_with_font
     def __init__(self, on_select, selected="All"):
         self.on_select = on_select
         self.selected = selected
         self.hovered = None
-        self.focus = None  # None, or a dict describing the focus shading
+        self.focus = None  # None, or a dict describing the focus coloring
         self.canvas = None
         self.tk_widget = None
 
@@ -224,8 +301,8 @@ class BoroughMap:
         self.paths = {n: [Path(r) for r in rings]
                       for n, rings in self.shapes.items()}
 
-        self.fig = Figure(figsize=(3.4, 3.9))
-        self.ax = self.fig.add_axes([0.02, 0.17, 0.96, 0.69])
+        self.fig = Figure(figsize=(3.6, 4.3), facecolor=BG)
+        self.ax = self.fig.add_axes([0.02, 0.21, 0.96, 0.66])
         self.ax.set_axis_off()
 
         all_pts = np.vstack([r for rings in self.shapes.values() for r in rings])
@@ -241,7 +318,7 @@ class BoroughMap:
             self.patches[name] = []
             for ring in rings:
                 patch = Polygon(ring, closed=True, facecolor=MAP_BASE,
-                                edgecolor="white", linewidth=0.8)
+                                edgecolor="white", linewidth=0.9)
                 self.ax.add_patch(patch)
                 self.patches[name].append(patch)
 
@@ -252,25 +329,27 @@ class BoroughMap:
             self.labels[name] = self.ax.text(
                 cx + dx, cy + dy, self.base_text[name],
                 ha="right" if name in OUTSIDE_LABELS else "center",
-                va="center", fontsize=8.5, fontweight="bold", color="#2B3A4A",
-                zorder=5,
+                va="center", fontsize=9, fontweight="bold", color=INK, zorder=5,
             )
 
-        self.title = self.fig.text(0.5, 0.945, "", ha="center", va="center",
-                                   fontsize=12, fontweight="bold")
-        self.subtitle = self.fig.text(0.5, 0.895, "", ha="center", va="center",
-                                      fontsize=9, color="#4A5866")
+        self.title = self.fig.text(0.5, 0.955, "", ha="center", va="center",
+                                   fontsize=14, fontweight="bold", color=INK)
+        self.subtitle = self.fig.text(0.5, 0.905, "", ha="center", va="center",
+                                      fontsize=10, color=INK_SOFT)
 
         # Color legend (only visible in focus mode)
-        self.legend_ax = self.fig.add_axes([0.15, 0.115, 0.7, 0.025])
+        self.legend_title = self.fig.text(0.5, 0.185, "", ha="center",
+                                          va="center", fontsize=9,
+                                          fontweight="bold", color=INK)
+        self.legend_ax = self.fig.add_axes([0.15, 0.12, 0.7, 0.028])
         t = FOCUS_T_MIN + (1 - FOCUS_T_MIN) * np.linspace(0, 1, 100)
         self.legend_ax.imshow(FOCUS_CMAP(t)[None, :, :], aspect="auto",
                               extent=(0, 1, 0, 1))
         self.legend_ax.set_axis_off()
         self.legend_artists = []  # tick marks + tick labels, rebuilt per metric
 
-        self.hint = self.fig.text(0.5, 0.035, "", ha="center", va="center",
-                                  fontsize=8, color="#7A8794")
+        self.hint = self.fig.text(0.5, 0.04, "", ha="center", va="center",
+                                  fontsize=9, color=INK_FAINT)
         self._restyle()
 
     # --- connecting to a canvas (Tk or any matplotlib canvas) ---
@@ -298,6 +377,13 @@ class BoroughMap:
             self.focus = None
             self._restyle()
 
+    def reset_selection(self):
+        """Back to 'All boroughs' without calling on_select."""
+        self.selected = "All"
+        self.hovered = None
+        self._restyle()
+
+    @_with_font
     def _draw_legend_ticks(self, metric):
         for artist in self.legend_artists:
             artist.remove()
@@ -306,9 +392,8 @@ class BoroughMap:
         for value, label in scale["ticks"]:
             x = min(max(scale["norm"](value), 0.0), 1.0) if value > 0 else 0.0
             line = self.legend_ax.vlines(x, 0, 0.35, color="white", linewidth=1)
-            text = self.legend_ax.text(x, -0.25, label, transform=self.legend_ax.transData,
-                                       ha="center", va="top", fontsize=7,
-                                       color="#4A5866")
+            text = self.legend_ax.text(x, -0.3, label, ha="center", va="top",
+                                       fontsize=8, color=INK_SOFT)
             self.legend_artists += [line, text]
 
     # --- logic ---
@@ -361,15 +446,15 @@ class BoroughMap:
             if focus:
                 face, dark = focus_color(focus["values"][name], focus["metric"])
                 if is_selected:
-                    edge, width, z = "#14202E", 2.0, 3   # thick dark outline
+                    edge, width, z = OUTLINE, 2.0, 3   # thick dark outline
                 elif is_hovered:
-                    edge, width, z = "#6B7C8F", 1.8, 2
+                    edge, width, z = "#8A7F77", 1.8, 2
                 else:
-                    edge, width, z = "white", 0.8, 1
+                    edge, width, z = "white", 0.9, 1
             else:
-                face = (MAP_SELECTED if is_selected
-                        else MAP_HOVER if is_hovered else MAP_BASE)
-                edge, width, z = "white", 0.8, 1
+                face = (ACCENT if is_selected
+                        else ACCENT_HOVER if is_hovered else MAP_BASE)
+                edge, width, z = "white", 0.9, 1
 
             for patch in patches:
                 patch.set_facecolor(face)
@@ -382,21 +467,24 @@ class BoroughMap:
                 "\n" + focus["texts"][name] if focus else ""))
             dark_fill = dark if focus else is_selected
             if dark_fill and name not in OUTSIDE_LABELS:
-                label.set_color("white")
+                label.set_color("white" if focus else ACCENT_TEXT)
                 label.set_path_effects([])
             else:
-                label.set_color("#2B3A4A")
+                label.set_color(INK)
                 label.set_path_effects(
                     [path_effects.withStroke(linewidth=2.5, foreground="white")])
 
         shown = "All boroughs" if self.selected == "All" else self.selected
         self.title.set_text(shown)
         if focus:
+            scale = FOCUS_SCALES[focus["metric"]]
             self.subtitle.set_text(f"Focus: {focus['cuisine']}")
-            self.hint.set_text(FOCUS_SCALES[focus["metric"]]["caption"])
+            self.legend_title.set_text(scale["title"])
+            self.hint.set_text(scale["caption"])
         else:
-            self.subtitle.set_text("")
-            self.hint.set_text("Click a borough  |  click again for all")
+            self.subtitle.set_text("Click a borough to filter")
+            self.legend_title.set_text("")
+            self.hint.set_text("Click it again, or the water, to clear")
         self.legend_ax.set_visible(bool(focus))
         for artist in self.legend_artists:
             artist.set_visible(bool(focus))
@@ -405,55 +493,67 @@ class BoroughMap:
             self.canvas.draw_idle()
 
 
+# ----------------------------------------------------------------------
+# Charts
+# ----------------------------------------------------------------------
 def shorten(name, max_len=MAX_LABEL_LEN):
     """Cut long cuisine names so every label has a similar width."""
     return name if len(name) <= max_len else name[: max_len - 3] + "..."
 
 
-def _snapshot(df, year=None):
-    """
-    One row per restaurant: its most recent inspection in `year` or earlier
-    (df is sorted oldest to newest, so keep="last" is the latest one).
-    """
-    data = df if year is None else df[df["YEAR"] <= year]
-    data = data.drop_duplicates(subset="CAMIS", keep="last")
-
-    # >>> BORO == 0 FILTER #2 of 2 (comment out the next line to keep them) <<<
-    data = data[data["BORO"].isin(BOROUGHS[1:])]  # removes the BORO == 0 rows
-    return data
+def _when_text(year):
+    return "each restaurant's latest inspection" if year is None else f"as of {year}"
 
 
-def compute_counts(df, borough="All", year=None):
-    """
-    Cuisine counts for the selection, largest first, plus the total number of
-    restaurants.
-    """
-    data = _snapshot(df, year)
-    if borough != "All":
-        data = data[data["BORO"] == borough]
-    return data["CUISINE DESCRIPTION"].value_counts(), len(data)
+def _header(fig, title, subtitle):
+    fig.text(0.02, 0.945, title, fontsize=16, fontweight="bold", color=INK,
+             ha="left", va="center")
+    fig.text(0.02, 0.885, subtitle, fontsize=10.5, color=INK_SOFT,
+             ha="left", va="center")
 
 
-def compute_borough_stats(df, cuisine, year=None):
-    """
-    For one cuisine: a DataFrame indexed by the five boroughs with columns
-    count (restaurants of that cuisine), total (all restaurants) and
-    share (count / total).
-    """
-    data = _snapshot(df, year)
-    boroughs = BOROUGHS[1:]
-    total = data.groupby("BORO").size().reindex(boroughs, fill_value=0)
-    count = (data[data["CUISINE DESCRIPTION"] == cuisine]
-             .groupby("BORO").size().reindex(boroughs, fill_value=0))
-    share = (count / total.where(total > 0)).fillna(0.0)
-    return pd.DataFrame({"count": count, "total": total, "share": share})
+def _footer(fig, text):
+    fig.text(0.97, 0.035, text, ha="right", va="center", fontsize=9,
+             color=INK_FAINT)
 
 
-def focus_order(stats, metric="share"):
-    """Boroughs from highest to lowest on the chosen metric (ties: map order)."""
-    return list(stats[metric].sort_values(ascending=False, kind="stable").index)
+def _clean_axes(ax, slots):
+    """Same empty frame for every chart: no box, no x-axis, fixed bar slots."""
+    for side in ("top", "right", "bottom", "left"):
+        ax.spines[side].set_visible(False)
+    ax.set_xticks([])
+    ax.tick_params(axis="y", length=0, pad=8)
+    ax.set_ylim(-0.6, slots - 0.4)  # always the same y-range, slot 0 at the top
+    ax.invert_yaxis()
 
 
+def _message(fig, ax, text, subtext=""):
+    ax.set_yticks([])
+    ax.text(0.5, 0.54, text, ha="center", va="center", transform=ax.transAxes,
+            fontsize=13, color=INK)
+    if subtext:
+        ax.text(0.5, 0.46, subtext, ha="center", va="center",
+                transform=ax.transAxes, fontsize=10.5, color=INK_SOFT)
+
+
+def _rank_labels(fig, ax, first_rank, count):
+    """Small gray rank numbers in the left margin."""
+    trans = transforms.blended_transform_factory(fig.transFigure, ax.transData)
+    for i in range(count):
+        ax.text(0.025, i, str(first_rank + i), transform=trans, ha="left",
+                va="center", fontsize=10, color=INK_FAINT)
+
+
+def _value_label(ax, x, y, primary, secondary):
+    """Bold main number with a lighter second part right after it."""
+    first = ax.text(x, y, primary, ha="left", va="center", fontsize=10.5,
+                    fontweight="bold", color=INK)
+    ax.annotate(secondary, xy=(1, 0.5), xycoords=first, xytext=(6, 0),
+                textcoords="offset points", ha="left", va="center",
+                fontsize=10, color=INK_SOFT)
+
+
+@_with_font
 def draw_chart(fig, counts, total, borough="All", year=None, start=0, top_n=TOP_N):
     """
     Draw `top_n` bars (ranks start+1 ... start+top_n) onto `fig`, replacing
@@ -462,89 +562,73 @@ def draw_chart(fig, counts, total, borough="All", year=None, start=0, top_n=TOP_
     doesn't jump around. If fewer cuisines remain, extra slots stay empty.
     """
     fig.clear()
-    # Fixed margins instead of tight_layout, so the axes never move
-    fig.subplots_adjust(left=0.30, right=0.95, top=0.88, bottom=0.16)
+    fig.set_facecolor(BG)
+    fig.subplots_adjust(left=0.27, right=0.96, top=0.82, bottom=0.10)
     ax = fig.subplots()
+    _clean_axes(ax, top_n)
 
-    year_text = "All years" if year is None else f"as of {year}"
     n = len(counts)
     visible = counts.iloc[start:start + top_n]
+    place = "All boroughs" if borough == "All" else borough
 
     if start == 0:
-        title = f"Top {top_n} cuisine types: {borough}, {year_text}"
+        title = "Most common cuisines"
     else:
-        title = (f"Cuisine types ranked {start + 1}-{start + len(visible)}: "
-                 f"{borough}, {year_text}")
-    ax.set_title(title, fontsize=13)
-    ax.set_xlabel(f"Number of restaurants (total in selection: {total:,})")
-    ax.spines[["top", "right"]].set_visible(False)
-
-    # Always the same y-range: top_n slots, slot 0 at the top
-    ax.set_ylim(-0.6, top_n - 0.4)
-    ax.invert_yaxis()
+        title = f"Cuisines ranked {start + 1}\u2013{start + len(visible)}"
+    _header(fig, title, f"{place}  \u00b7  {_when_text(year)}  \u00b7  {total:,} restaurants")
 
     if total == 0:
-        ax.set_yticks([])
-        ax.set_xticks([])
-        ax.text(0.5, 0.5, "No restaurants for this selection",
-                ha="center", va="center", transform=ax.transAxes, fontsize=12)
+        _message(fig, ax, "No restaurants for this selection",
+                 "Try another year or borough")
         return fig
 
     positions = list(range(len(visible)))
-    ax.barh(positions, visible.values, height=0.7, color=BAR_COLOR)
+    ax.barh(positions, visible.values, height=0.62, color=ACCENT)
 
     ax.set_yticks(positions)
-    ax.set_yticklabels(
-        [f"{start + i + 1}. {shorten(name)}" for i, name in enumerate(visible.index)]
-    )
+    ax.set_yticklabels([shorten(name) for name in visible.index],
+                       fontsize=10.5, color=INK, fontfamily=FONT)
+    _rank_labels(fig, ax, start + 1, len(visible))
 
-    # Label each bar with its count and share of the selection
     top_value = counts.iloc[0]  # same scale at every scroll position
+    ax.set_xlim(0, top_value * 1.25)  # room for the labels
     for pos, value in zip(positions, visible.values):
         share = value / total
         share_text = "<0.1%" if share < 0.001 else f"{share:.1%}"
-        ax.text(
-            value + top_value * 0.01,
-            pos,
-            f"{value:,} ({share_text})",
-            va="center",
-            fontsize=9,
-        )
-
-    ax.set_xlim(0, top_value * 1.3)  # room for the labels
-    ax.xaxis.set_major_locator(MaxNLocator(integer=True))  # no 0.5 restaurants
+        _value_label(ax, value + top_value * 0.012, pos, f"{value:,}", share_text)
 
     hint = "Click a bar to focus on that cuisine"
     if n > top_n:
-        hint = f"{n} cuisines in total - scroll for more  |  " + hint
-    fig.text(0.95, 0.02, hint, ha="right", va="center", fontsize=8, color="#7A8794")
+        hint = f"Scroll for more ({n} cuisines)  \u00b7  " + hint
+    _footer(fig, hint)
     return fig
 
 
-def draw_focus_chart(fig, stats, cuisine, selected="All", year=None, metric="share"):
+@_with_font
+def draw_focus_chart(fig, stats, cuisine, selected="All", year=None, metric="count"):
     """
     Cuisine focus mode: rank the five boroughs by how common `cuisine` is.
-    Bar colors match the map (same fixed color scale); the selected borough's bar is outlined.
+    Bar colors match the map (same fixed color scale); the selected borough's
+    bar is outlined.
     """
     fig.clear()
-    fig.subplots_adjust(left=0.30, right=0.95, top=0.88, bottom=0.16)
+    fig.set_facecolor(BG)
+    fig.subplots_adjust(left=0.27, right=0.96, top=0.82, bottom=0.10)
     ax = fig.subplots()
-
-    year_text = "All years" if year is None else f"as of {year}"
-    ax.set_title(f"{cuisine} restaurants by borough, {year_text}", fontsize=13)
-    ax.spines[["top", "right"]].set_visible(False)
-
     slots = len(BOROUGHS) - 1  # five bars, always
-    ax.set_ylim(-0.6, slots - 0.4)
-    ax.invert_yaxis()
+    _clean_axes(ax, slots)
+
+    if metric == "share":
+        what = "Share of each borough's restaurants"
+    else:
+        what = f"Number of {cuisine} restaurants"
+    _header(fig, f"Where is {cuisine} most common?",
+            f"{what}  \u00b7  {_when_text(year)}")
 
     if stats["count"].sum() == 0:
-        ax.set_yticks([])
-        ax.set_xticks([])
-        ax.text(0.5, 0.5, f"No {cuisine} restaurants {year_text.lower()}",
-                ha="center", va="center", transform=ax.transAxes, fontsize=12)
-        fig.text(0.95, 0.02, "Press Esc or Clear to leave cuisine focus",
-                 ha="right", va="center", fontsize=8, color="#7A8794")
+        _message(fig, ax, f"No {cuisine} restaurants {_when_text(year)}",
+                 "Try a later year")
+        _footer(fig, "Press Esc or click Clear to go back")
         return fig
 
     order = focus_order(stats, metric)
@@ -555,39 +639,34 @@ def draw_focus_chart(fig, stats, cuisine, selected="All", year=None, metric="sha
     for pos, name in zip(positions, order):
         face, _ = focus_color(values[name], metric)
         is_selected = name == selected
-        ax.barh(pos, values[name], height=0.7, color=face,
-                edgecolor="#14202E" if is_selected else face,
-                linewidth=2.2 if is_selected else 0)
+        ax.barh(pos, values[name], height=0.62, color=face,
+                edgecolor=OUTLINE if is_selected else face,
+                linewidth=2.0 if is_selected else 0)
 
         count, total, share = (stats.at[name, "count"], stats.at[name, "total"],
                                stats.at[name, "share"])
         if metric == "share":
-            label = f"{share:.1%}  ({count:,} of {total:,})"
+            primary, secondary = f"{share:.1%}", f"{count:,} of {total:,}"
         else:
-            label = f"{count:,}  ({share:.1%} of {total:,})"
-        ax.text(values[name] + vmax * 0.01, pos, label, va="center", fontsize=9)
+            primary, secondary = f"{count:,}", f"{share:.1%} of {total:,}"
+        _value_label(ax, values[name] + vmax * 0.012, pos, primary, secondary)
 
     ax.set_yticks(positions)
-    ax.set_yticklabels(order)
-    ax.set_xlim(0, vmax * 1.45)
+    ax.set_yticklabels(order, fontsize=10.5, color=INK, fontfamily=FONT)
+    for label in ax.get_yticklabels():
+        if label.get_text() == selected:
+            label.set_fontweight("bold")
+    _rank_labels(fig, ax, 1, len(order))
+    ax.set_xlim(0, vmax * 1.6)
 
-    if metric == "share":
-        ax.set_xlabel(f"Share of the borough's restaurants that are {cuisine}")
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v * 100:g}%"))
-    else:
-        ax.set_xlabel(f"Number of {cuisine} restaurants")
-        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
-
-    fig.text(0.95, 0.02,
-             "Click a bar to select that borough  |  Esc or Clear to leave",
-             ha="right", va="center", fontsize=8, color="#7A8794")
+    _footer(fig, "Click a bar to highlight that borough  \u00b7  Esc or Clear to go back")
     return fig
 
 
 def make_figure(df, borough="All", year=None, top_n=TOP_N, start=0,
-                cuisine=None, metric="share"):
+                cuisine=None, metric="count"):
     """One-shot helper: returns a new Figure for the selection."""
-    fig = Figure(figsize=(9, 5.5))
+    fig = Figure(figsize=(9, 5.5), facecolor=BG)
     if cuisine:
         stats = compute_borough_stats(df, cuisine, year)
         return draw_focus_chart(fig, stats, cuisine, borough, year, metric)
@@ -595,67 +674,120 @@ def make_figure(df, borough="All", year=None, top_n=TOP_N, start=0,
     return draw_chart(fig, counts, total, borough, year, start, top_n)
 
 
+# ----------------------------------------------------------------------
+# The interactive panel
+# ----------------------------------------------------------------------
+def _setup_styles(parent):
+    """Custom ttk styles (names start with Cz.) so other tabs are not affected."""
+    try:
+        style = ttk.Style(parent)
+        style.configure("Cz.TFrame", background=BG)
+        style.configure("Cz.TLabel", background=BG, foreground=INK,
+                        font=(FONT, 10))
+        style.configure("CzTitle.TLabel", background=BG, foreground=INK,
+                        font=(FONT, 17, "bold"))
+        style.configure("CzHint.TLabel", background=BG, foreground=INK_SOFT,
+                        font=(FONT, 10))
+        style.configure("CzYear.TLabel", background=BG, foreground=INK,
+                        font=(FONT, 12, "bold"))
+        style.configure("Cz.TLabelframe", background=BG)
+        style.configure("Cz.TLabelframe.Label", background=BG,
+                        foreground=INK_SOFT, font=(FONT, 9, "bold"))
+        style.configure("Cz.TCheckbutton", background=BG, foreground=INK,
+                        font=(FONT, 10))
+        style.configure("Cz.TRadiobutton", background=BG, foreground=INK,
+                        font=(FONT, 10))
+        style.configure("Cz.Horizontal.TScale", background=BG)
+        style.configure("Cz.TButton", font=(FONT, 10))
+    except tk.TclError:
+        pass  # worst case: default look
+
+
 def build_panel(parent, df):
     """
     Build the interactive panel:
-      - a clickable borough map on the left
-      - the chart on the right (scroll with the wheel or scrollbar; it starts
-        on the top 10 cuisines)
+      - a title, a one-line "how to use" hint and a "Reset all" button
       - a year slider with an "All years" checkbox (greys out the slider)
       - cuisine focus: pick one cuisine by clicking a bar or typing its name
+      - a clickable borough map on the left and the chart on the right
+        (scroll with the wheel or scrollbar; it starts on the top 10)
     df is only filtered here, never reloaded.
     Returns a ttk.Frame; the caller is responsible for packing it.
     """
-    frame = ttk.Frame(parent)
+    _setup_styles(parent)
+    frame = ttk.Frame(parent, style="Cz.TFrame")
 
-    # ---------- row 1: year slider + "All years" ----------
-    controls = ttk.Frame(frame)
-    controls.pack(side="top", fill="x", padx=10, pady=(8, 0))
+    # ---------- header ----------
+    header = ttk.Frame(frame, style="Cz.TFrame")
+    header.pack(side="top", fill="x", padx=16, pady=(12, 0))
+    ttk.Label(header, text="Cuisine distribution",
+              style="CzTitle.TLabel").pack(side="left")
+    ttk.Button(header, text="Reset all", style="Cz.TButton",
+               command=lambda: reset_all()).pack(side="right")
+
+    ttk.Label(
+        frame,
+        text=("Click a borough on the map to filter   \u00b7   "
+              "Click a bar to focus on one cuisine   \u00b7   "
+              "Move the year slider to look back in time"),
+        style="CzHint.TLabel",
+    ).pack(side="top", anchor="w", padx=16, pady=(2, 8))
+
+    # ---------- controls: year | cuisine focus ----------
+    controls = ttk.Frame(frame, style="Cz.TFrame")
+    controls.pack(side="top", fill="x", padx=16)
+
+    year_box = ttk.LabelFrame(controls, text="YEAR", style="Cz.TLabelframe",
+                              padding=(12, 4, 12, 8))
+    year_box.pack(side="left", padx=(0, 14))
 
     min_year = int(df["YEAR"].min())
     max_year = int(df["YEAR"].max())
 
-    ttk.Label(controls, text="Year:").pack(side="left")
-    slider = ttk.Scale(controls, from_=min_year, to=max_year,
-                       orient="horizontal", length=250)
+    slider = ttk.Scale(year_box, from_=min_year, to=max_year,
+                       orient="horizontal", length=230,
+                       style="Cz.Horizontal.TScale")
     slider.set(max_year)
-    slider.pack(side="left", padx=(5, 5))
+    slider.pack(side="left")
 
-    year_label = ttk.Label(controls, text=str(max_year), width=5)
-    year_label.pack(side="left", padx=(0, 10))
+    year_label = ttk.Label(year_box, text=str(max_year), width=5,
+                           style="CzYear.TLabel")
+    year_label.pack(side="left", padx=(8, 8))
 
     all_years_var = tk.BooleanVar(value=True)  # checked by default
     ttk.Checkbutton(
-        controls, text="All years", variable=all_years_var,
-        command=lambda: on_all_years_toggle(),
+        year_box, text="All years", variable=all_years_var,
+        style="Cz.TCheckbutton", command=lambda: on_all_years_toggle(),
     ).pack(side="left")
 
-    # ---------- row 2: cuisine focus ----------
-    focus_row = ttk.Frame(frame)
-    focus_row.pack(side="top", fill="x", padx=10, pady=(6, 0))
+    focus_box = ttk.LabelFrame(controls, text="CUISINE FOCUS (OPTIONAL)",
+                               style="Cz.TLabelframe", padding=(12, 4, 12, 8))
+    focus_box.pack(side="left")
 
     cuisines = sorted(df["CUISINE DESCRIPTION"].unique())
     cuisine_var = tk.StringVar()
     metric_var = tk.StringVar(value="count")
 
-    ttk.Label(focus_row, text="Cuisine focus (type a name, or click a bar):").pack(side="left")
-    cuisine_box = ttk.Combobox(focus_row, textvariable=cuisine_var,
-                               values=cuisines, width=30)
-    cuisine_box.pack(side="left", padx=(5, 5))
-    ttk.Button(focus_row, text="Clear", width=7,
-               command=lambda: set_cuisine(None)).pack(side="left", padx=(0, 20))
+    ttk.Label(focus_box, text="Search:", style="Cz.TLabel").pack(side="left")
+    cuisine_box = ttk.Combobox(focus_box, textvariable=cuisine_var,
+                               values=cuisines, width=26)
+    cuisine_box.pack(side="left", padx=(6, 6))
+    ttk.Button(focus_box, text="Clear", width=7, style="Cz.TButton",
+               command=lambda: set_cuisine(None)).pack(side="left", padx=(0, 16))
 
-    ttk.Label(focus_row, text="Show:").pack(side="left")
-    count_button = ttk.Radiobutton(focus_row, text="Count", value="count",
-                                   variable=metric_var, command=lambda: refresh())
-    count_button.pack(side="left", padx=(5, 5))
-    share_button = ttk.Radiobutton(focus_row, text="Share of borough", value="share",
-                                   variable=metric_var, command=lambda: refresh())
+    ttk.Label(focus_box, text="Show:", style="Cz.TLabel").pack(side="left")
+    count_button = ttk.Radiobutton(focus_box, text="Count", value="count",
+                                   variable=metric_var, style="Cz.TRadiobutton",
+                                   command=lambda: refresh())
+    count_button.pack(side="left", padx=(6, 6))
+    share_button = ttk.Radiobutton(focus_box, text="Share of borough", value="share",
+                                   variable=metric_var, style="Cz.TRadiobutton",
+                                   command=lambda: refresh())
     share_button.pack(side="left")
 
     # ---------- body: map | chart | scrollbar ----------
-    body = ttk.Frame(frame)
-    body.pack(side="top", fill="both", expand=True)
+    body = ttk.Frame(frame, style="Cz.TFrame")
+    body.pack(side="top", fill="both", expand=True, pady=(8, 0))
 
     state = {"last_key": None, "counts": None, "total": 0, "start": 0,
              "cuisine": None, "visible": [], "focus_order": []}
@@ -663,15 +795,15 @@ def build_panel(parent, df):
     borough_map = BoroughMap(on_select=lambda _name: refresh())
     map_canvas = FigureCanvasTkAgg(borough_map.fig, master=body)
     map_widget = map_canvas.get_tk_widget()
-    map_widget.pack(side="left", fill="y", padx=(10, 0), pady=8)
+    map_widget.pack(side="left", fill="y", padx=(16, 0), pady=8)
     borough_map.attach(map_canvas, map_widget)
     map_canvas.draw()
 
     scrollbar = ttk.Scrollbar(body, orient="vertical")
-    scrollbar.pack(side="right", fill="y", pady=8, padx=(0, 8))
+    scrollbar.pack(side="right", fill="y", pady=8, padx=(0, 10))
 
     # One figure and one canvas, redrawn in place (no flicker)
-    chart_fig = Figure(figsize=(9, 5.5))
+    chart_fig = Figure(figsize=(9, 5.5), facecolor=BG)
     chart_canvas = FigureCanvasTkAgg(chart_fig, master=body)
     chart_widget = chart_canvas.get_tk_widget()
     chart_widget.pack(side="left", fill="both", expand=True)
@@ -702,7 +834,7 @@ def build_panel(parent, df):
         set_scrollbar()
 
     def show_focus(year):
-        """Focus mode: shade the map and rank the boroughs for one cuisine."""
+        """Focus mode: color the map and rank the boroughs for one cuisine."""
         cuisine, metric = state["cuisine"], metric_var.get()
         stats = compute_borough_stats(df, cuisine, year)
         values = {b: float(stats.at[b, metric]) for b in stats.index}
@@ -744,6 +876,16 @@ def build_panel(parent, df):
         for button in (share_button, count_button):
             button.state(["!disabled"] if name else ["disabled"])
         refresh()
+
+    def reset_all():
+        """Back to the starting view: all boroughs, all years, no cuisine."""
+        borough_map.reset_selection()
+        all_years_var.set(True)
+        slider.set(max_year)
+        year_label.config(text=str(max_year))
+        update_slider_look()
+        metric_var.set("count")
+        set_cuisine(None)
 
     # ---------- scrolling (normal mode only) ----------
     def scroll_to(new_start):
@@ -839,10 +981,10 @@ def build_panel(parent, df):
         # ttk.Scale visibly greys out when disabled
         if all_years_var.get():
             slider.state(["disabled"])
-            year_label.config(foreground="gray")
+            year_label.config(foreground=INK_FAINT)
         else:
             slider.state(["!disabled"])
-            year_label.config(foreground="black")
+            year_label.config(foreground=INK)
 
     def on_all_years_toggle():
         update_slider_look()
@@ -866,6 +1008,7 @@ def build_panel(parent, df):
 if __name__ == "__main__":
     root = tk.Tk()
     root.title("Cuisine Distribution")
+    root.geometry("1250x760")
     data = load_data()
     build_panel(root, data).pack(fill="both", expand=True)
     root.mainloop()
