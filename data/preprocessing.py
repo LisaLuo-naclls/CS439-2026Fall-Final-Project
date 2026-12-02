@@ -4,9 +4,9 @@ def preprocess_data(input):
     # load raw data
     df = pd.read_csv(input)
 
-    # remove rows with '1/1/1900' that are not inspected and keep inspections since July 27, 2010
+    # remove rows with '1/1/1900' that are not inspected and keep inspections since 1/1/2021
     df['INSPECTION DATE'] = pd.to_datetime(df['INSPECTION DATE'], errors='coerce')
-    all_inspections = df[df['INSPECTION DATE'] >= '2010-07-27'].copy()
+    all_inspections = df[df['INSPECTION DATE'] >= '2021-01-01'].copy()
     
     # save all valid inspections
     all_inspections.to_csv('all_inspections.csv', index=False)

@@ -58,8 +58,8 @@ def prepare_data(raw_df):
     df["SCORE"] = pd.to_numeric(df["SCORE"], errors="coerce")
     df["SCORE"] = df["SCORE"].where(df["SCORE"] >= 0)
 
-    # only keeping inspection dates after 7/27/2010 which is when letter grades started in the dataset
-    valid = df["BORO"].isin(BORO_MAP.values()) & (df["INSPECTION DATE"] >= "2010-07-27")
+    # only keeping inspection dates after 1/1/2021
+    valid = df["BORO"].isin(BORO_MAP.values()) & (df["INSPECTION DATE"] >= "2021-01-01")
     df = df.loc[valid].copy()
     if df.empty:
         raise ValueError("No valid restaurant inspections available to plot.")
