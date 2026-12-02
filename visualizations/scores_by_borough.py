@@ -1,8 +1,8 @@
 """ 
 NYC borough average inspection scores visualization.
 
-Displays the average inspection scores by borough over time via color map of NYC and a line chart of all its boroughs.
-Run through the main.py file.
+Displays the average inspection scores by borough over time via a color map of NYC and a line chart of all its boroughs.
+Run by running the main.py file.
 
 """
 
@@ -36,7 +36,7 @@ LINE_COLORS = {
     "Staten Island": "#9467bd",
 }
 
-
+# getting the data from all_inspections.csv
 def load_data():
     """loads all_inspections.csv"""
     csv = Path(__file__).resolve().parent.parent / "data" / "all_inspections.csv"
@@ -58,6 +58,7 @@ def prepare_data(raw_df):
     df["SCORE"] = pd.to_numeric(df["SCORE"], errors="coerce")
     df["SCORE"] = df["SCORE"].where(df["SCORE"] >= 0)
 
+    # only keeping inspection dates after 7/27/2010 which is when letter grades started in the dataset
     valid = df["BORO"].isin(BORO_MAP.values()) & (df["INSPECTION DATE"] >= "2010-07-27")
     df = df.loc[valid].copy()
     if df.empty:
@@ -88,6 +89,7 @@ class BoroughScorePanel(ttk.Frame):
     def __init__(self, parent, df=None):
         super().__init__(parent, padding=(10, 8))
 
+        # loading the data
         raw_df = load_data() if df is None else df
         self.df, self.avg_table = prepare_data(raw_df)
         self.months = list(self.avg_table.index)
@@ -98,11 +100,14 @@ class BoroughScorePanel(ttk.Frame):
         self.month_idx = 0
         self.hovered_boro = None
 
-        self.cmap = cm.Blues
+        # color map
+        self.cmap = cm.viridis
         vmin = float(self.avg_table.min().min())
         vmax = float(self.avg_table.max().max())
         self.norm = mcolors.Normalize(vmin=vmin, vmax=max(vmax, vmin + 1.0))
 
+
+        # setting up the canvas and titles
         self.figure = Figure(figsize=(13.5, 6.8))
         self.figure.suptitle(
             "Average NYC Restaurant Inspection Scores by Borough",
@@ -125,6 +130,7 @@ class BoroughScorePanel(ttk.Frame):
 
         self._set_month(0)
 
+    # draws the map from the geojson file for the boroughs
     def _draw_map(self):
         geo = Path(__file__).resolve().parent.parent / "data" / "Borough_Boundaries_20261116.geojson"
         map_df = gpd.read_file(geo)
@@ -164,6 +170,7 @@ class BoroughScorePanel(ttk.Frame):
                 ),
             )
 
+    # draws the line chart for each borough
     def _draw_line_chart(self):
         x_vals = range(len(self.months))
         self.lines = {}
@@ -181,6 +188,7 @@ class BoroughScorePanel(ttk.Frame):
             [], [], marker="o", markersize=5.5, linestyle="none", zorder=6
         )
 
+        # title for line chart
         self.ax_line.set_title(
             "Average Inspection Score by Borough Over Time", fontsize=12, pad=10
         )
@@ -196,6 +204,7 @@ class BoroughScorePanel(ttk.Frame):
         self.ax_line.grid(True, linestyle=":", alpha=0.5)
         self.ax_line.legend(loc="upper right", fontsize=8.5)
 
+    # draw the infobox showing the tooltip info
     def _draw_sidebar(self):
         self.info_box = self.figure.text(
             0.015, 0.90, "", fontsize=9.5, va="top", ha="left", visible=False,
@@ -211,6 +220,7 @@ class BoroughScorePanel(ttk.Frame):
         cbar.ax.set_title("Average Score", fontsize=9, color="#444444", pad=8)
         cbar.outline.set_visible(False)
 
+        # little help box with text
         self.figure.legend(
             handles=[mpatches.Patch(color="black", label="no data")],
             loc="lower left", bbox_to_anchor=(0.03, 0.12), frameon=False, fontsize=9,
@@ -227,6 +237,7 @@ class BoroughScorePanel(ttk.Frame):
             ),
         )
 
+    # slider for the years
     def _build_slider(self):
         bar = ttk.Frame(self, padding=(16, 4, 16, 2))
         bar.pack(fill="x")
@@ -248,6 +259,7 @@ class BoroughScorePanel(ttk.Frame):
             font=("TkDefaultFont", 10, "bold"), width=22, anchor="e",
         ).pack(side="left")
 
+    # collecting all the details for hte specific borough at the current month/year
     def _format_details(self, boro, month):
         group = self.monthly_groups.get((boro, month))
         if group is None or group["SCORE"].dropna().empty:
@@ -347,7 +359,7 @@ class BoroughScorePanel(ttk.Frame):
 
 
 def build_panel(parent, df=None):
-    """Create the borough scores panel for main.py."""
+    """create the borough scores panel for main.py."""
     return BoroughScorePanel(parent, df)
 
 
