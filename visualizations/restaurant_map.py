@@ -8,8 +8,13 @@ Reads data/all_inspections.csv, or automatically joins its .part1/.part2
 files, and data/Borough_Boundaries_20261116.geojson.
 Choose a borough and cuisine, then adjust the maximum inspection score.
 Release the slider to apply it. The rightmost "All scores" position includes
-restaurants with missing scores. Higher scores mean more penalty points.
+restaurants with missing scores. Half the slider covers scores 0-20.
+Large views show borough counts for the current filters; zoom into a small
+area to see individual restaurants.
+Higher scores mean more penalty points.
 Hover near a bubble to see its name, cuisine, inspection date, and full score.
+Use the toolbar Zoom tool to drag a rectangle around an area, Pan to move
+the map, and Home to restore the full map. Toggle Zoom/Pan off to use hover.
 
 Tkinter tab integration:
     panel = restaurant_map.build_panel(tab_frame, inspection_df)
@@ -30,6 +35,25 @@ import pandas as pd
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CSV_PATH = DATA_DIR / "all_inspections.csv"
 BOUNDARY_PATH = DATA_DIR / "Borough_Boundaries_20261116.geojson"
+DETAIL_SPAN = 0.24  # Show individual restaurants below this longitude/latitude span.
+MAP_ASPECT = 1 / np.cos(np.deg2rad(40.7))
+
+
+def constrain_map_view(ax):
+    """Expand the short dimension to keep geographic width/height within 1:2–2:1."""
+    west, east = sorted(ax.get_xlim())
+    south, north = sorted(ax.get_ylim())
+    width = (east - west) / MAP_ASPECT
+    height = north - south
+    if width > 2 * height:
+        centre = (south + north) / 2
+        ax.set_ylim(centre - width / 4, centre + width / 4, emit=False)
+        ax.callbacks.process("ylim_changed", ax)
+    elif height > 2 * width:
+        centre = (west + east) / 2
+        half_width = height * MAP_ASPECT / 4
+        ax.set_xlim(centre - half_width, centre + half_width, emit=False)
+        ax.callbacks.process("xlim_changed", ax)
 
 
 def load_map_data(csv_path=CSV_PATH):
@@ -120,6 +144,7 @@ def draw_restaurant_map(ax, map_data, boroughs):
     boroughs.plot(
         ax=ax, facecolor="#eeeeee", edgecolor="#777777", linewidth=0.6, zorder=1
     )
+    ax.set_aspect(MAP_ASPECT, adjustable="box")
     ax.set_xlim(ax.get_xlim())
     ax.set_ylim(ax.get_ylim())
     if visible.empty:
@@ -129,11 +154,10 @@ def draw_restaurant_map(ax, map_data, boroughs):
         )
     scored = visible.loc[visible["score"].notna()]
     unscored = visible.loc[visible["score"].isna()]
-    bubble_color = "#236a9c"
     missing_color = "#666666"
     scored_plot = ax.scatter(
         scored["longitude"], scored["latitude"],
-        s=scored["score"].map(score_to_area), color=bubble_color,
+        s=scored["score"].map(score_to_area), color="#236a9c",
         alpha=0.45, linewidths=0, zorder=3,
     )
     unscored_plot = ax.scatter(
@@ -142,7 +166,7 @@ def draw_restaurant_map(ax, map_data, boroughs):
     )
 
     handles = [
-        ax.scatter([], [], s=score_to_area(score), color=bubble_color,
+        ax.scatter([], [], s=score_to_area(score), color="#236a9c",
                    linewidths=0, label=label)
         for score, label in [(0, "0"), (25, "25"), (50, "50+")]
     ]
@@ -153,7 +177,81 @@ def draw_restaurant_map(ax, map_data, boroughs):
     ax.legend(handles=handles, title="Inspection penalty points", loc="upper left")
     ax.set(xlabel="Longitude", ylabel="Latitude", title="NYC Restaurant Inspection Scores")
 
-    return RestaurantHover(ax, visible)
+    return RegionMap(ax, visible, [scored_plot, unscored_plot])
+
+
+class RegionMap:
+    """Switch between borough summaries and restaurant details as limits change."""
+
+    def __init__(self, ax, rows, detail_plots):
+        self.ax = ax
+        self.rows = rows
+        self.detail_plots = detail_plots
+        self.summary_plot = ax.scatter([], [], color="#236a9c", alpha=0.65, zorder=5)
+        self.labels = []
+        self.hover = None
+        self.callbacks = [
+            ax.callbacks.connect("xlim_changed", self.update),
+            ax.callbacks.connect("ylim_changed", self.update),
+        ]
+        self.update()
+
+    def update(self, ax=None):
+        west, east = sorted(self.ax.get_xlim())
+        south, north = sorted(self.ax.get_ylim())
+        detailed = max(east - west, north - south) <= DETAIL_SPAN
+        for plot in self.detail_plots:
+            plot.set_visible(detailed)
+        self.summary_plot.set_visible(not detailed)
+        for label in self.labels:
+            label.remove()
+        self.labels.clear()
+        visible = self.rows.loc[
+            self.rows["longitude"].between(west, east)
+            & self.rows["latitude"].between(south, north)
+        ]
+        hover_rows = visible
+        if not detailed:
+            # Aggregate after all filters and viewport bounds have been applied.
+            hover_rows = visible.groupby("BORO", dropna=False).agg(
+                longitude=("longitude", "mean"), latitude=("latitude", "mean"),
+                count=("CAMIS", "nunique"),
+            ).reset_index()
+            self.summary_plot.set_offsets(hover_rows[["longitude", "latitude"]].to_numpy())
+            self.summary_plot.set_sizes(80 + 0.25 * hover_rows["count"].to_numpy())
+            for row in hover_rows.itertuples():
+                borough = row.BORO if pd.notna(row.BORO) else "Unknown borough"
+                self.labels.append(self.ax.text(
+                    row.longitude, row.latitude, f"{borough}\n{row.count:,}",
+                    ha="center", va="center", fontsize=9, zorder=6,
+                ))
+            hover_rows["tooltip"] = [
+                f"{row.BORO if pd.notna(row.BORO) else 'Unknown borough'}\n"
+                f"Restaurants: {row.count:,}\n"
+                "Current filters and visible map area"
+                for row in hover_rows.itertuples()
+            ]
+        self.ax.set_title(
+            "NYC Restaurants by Borough" if not detailed
+            else "NYC Restaurant Inspection Scores"
+        )
+        legend = self.ax.get_legend()
+        if legend is not None:
+            legend.set_visible(detailed)
+        if self.hover is not None:
+            self.hover.remove()
+        self.hover = RestaurantHover(self.ax, hover_rows)
+        if not detailed:
+            self.hover.hit_areas = self.summary_plot.get_sizes()
+        self.ax.figure.canvas.draw_idle()
+
+    def remove(self):
+        for callback in self.callbacks:
+            self.ax.callbacks.disconnect(callback)
+        if self.hover is not None:
+            self.hover.remove()
+
+
 
 
 class RestaurantHover:
@@ -167,6 +265,7 @@ class RestaurantHover:
         self.pixels = np.empty((0, 2))
         self.background = None
         self.selected = None
+        self.hit_areas = None
         self.annotation = ax.annotate(
             "", xy=(0, 0), xytext=(12, 12), textcoords="offset points",
             bbox=dict(boxstyle="round", facecolor="#cedcf3", alpha=0.85),
@@ -211,6 +310,9 @@ class RestaurantHover:
             self.repaint()
 
     def on_motion(self, event):
+        if self.ax.get_navigate_mode() is not None:
+            self.hide()
+            return
         if event.inaxes is not self.ax or event.button is not None or not len(self.pixels):
             self.hide()
             return
@@ -218,19 +320,16 @@ class RestaurantHover:
         delta = self.pixels - (event.x, event.y)
         distances = np.einsum("ij,ij->i", delta, delta)
         index = int(distances.argmin())
-        if distances[index] > (6 * self.ax.figure.dpi / 72) ** 2:
+        radius = 6
+        if self.hit_areas is not None:
+            radius = max(radius, np.sqrt(self.hit_areas[index]) / 2)
+        if distances[index] > (radius * self.ax.figure.dpi / 72) ** 2:
             self.hide()
             return
         if index == self.selected:
             return
         self.selected = index
         restaurant = self.rows.iloc[index]
-        name = restaurant.get("DBA")
-        cuisine = restaurant.get("CUISINE DESCRIPTION")
-        name = str(name).strip() if pd.notna(name) else ""
-        cuisine = str(cuisine).strip() if pd.notna(cuisine) else ""
-        score = restaurant["score"]
-        score_text = f"Inspection score: {score:g}" if pd.notna(score) else "Score unavailable"
         self.annotation.xy = self.coordinates[index]
         # Place the tooltip towards the centre to keep it inside the canvas.
         right = event.x > self.ax.bbox.x0 + self.ax.bbox.width / 2
@@ -238,12 +337,18 @@ class RestaurantHover:
         self.annotation.set_position((-12 if right else 12, -12 if upper else 12))
         self.annotation.set_ha("right" if right else "left")
         self.annotation.set_va("top" if upper else "bottom")
-        date = restaurant["inspection_date"].strftime("%Y-%m-%d")
-        self.annotation.set_text(
-            f"{name or 'Restaurant name unavailable'}\n"
-            f"Cuisine: {cuisine or 'Unavailable'}\n"
-            f"Inspection date: {date}\n{score_text}"
-        )
+        if "tooltip" in restaurant:
+            text = restaurant["tooltip"]
+        else:
+            name = restaurant.get("DBA")
+            cuisine = restaurant.get("CUISINE DESCRIPTION")
+            name = str(name).strip() if pd.notna(name) else "Restaurant name unavailable"
+            cuisine = str(cuisine).strip() if pd.notna(cuisine) else "Unavailable"
+            score = restaurant["score"]
+            score_text = f"Inspection score: {score:g}" if pd.notna(score) else "Score unavailable"
+            date = restaurant["inspection_date"].strftime("%Y-%m-%d")
+            text = f"{name}\nCuisine: {cuisine}\nInspection date: {date}\n{score_text}"
+        self.annotation.set_text(text)
         self.annotation.set_visible(True)
         self.repaint()
 
@@ -258,7 +363,7 @@ def build_panel(parent, df=None):
     """Return a Tkinter panel using shared raw history or locally loaded data."""
     import tkinter as tk
     from tkinter import ttk
-    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
     from matplotlib.figure import Figure
 
     map_data = load_map_data() if df is None else prepare_data(df)
@@ -290,15 +395,24 @@ def build_panel(parent, df=None):
     cuisine_dropdown.pack(side="left")
 
     scores = map_data["score"].dropna()
-    # The extra position includes missing scores as well as every numeric score.
-    all_scores = ceil(scores.max()) + 1 if not scores.empty else 0
+    max_score = ceil(scores.max()) if not scores.empty else 0
+
+    def score_limit(position):
+        # Half the track covers 0-20; the rest covers higher scores.
+        # Reserve the final position for all scores, including missing scores.
+        position = float(position)
+        if position >= 1000:
+            return None
+        return round(float(np.interp(
+            position, [0, 500, 999], [0, min(20, max_score), max_score]
+        )))
     score_row = ttk.Frame(frame)
     score_row.pack(fill="x", pady=(0, 8))
     ttk.Label(score_row, text="Maximum inspection score").pack(side="left", padx=(0, 8))
-    score_var = tk.DoubleVar(value=all_scores)
+    score_var = tk.DoubleVar(value=1000)
     score_text = tk.StringVar(value="All scores")
     score_slider = ttk.Scale(
-        score_row, from_=0, to=all_scores, variable=score_var,
+        score_row, from_=0, to=1000, variable=score_var,
         orient="horizontal", length=360,
     )
     score_slider.pack(side="left", padx=(0, 8))
@@ -308,35 +422,46 @@ def build_panel(parent, df=None):
 
     figure = Figure(figsize=(9, 6), layout="tight")
     canvas = FigureCanvasTkAgg(figure, master=frame)
+    class MapToolbar(NavigationToolbar2Tk):
+        def push_current(self):
+            # Correct completed zoom/pan views before storing navigation history.
+            for map_ax in self.canvas.figure.axes:
+                constrain_map_view(map_ax)
+            super().push_current()
+            self.canvas.draw_idle()
+
+    toolbar = MapToolbar(canvas, frame, pack_toolbar=False)
+    toolbar.pack(fill="x")
     canvas.get_tk_widget().pack(fill="both", expand=True)
     ax = figure.subplots()
     borough_names = map_data["BORO"].str.casefold()
     hover = None
 
     def show_score_limit(value):
-        limit = round(float(value))
-        score_text.set("All scores" if limit == all_scores else f"<= {limit}")
+        limit = score_limit(value)
+        score_text.set("All scores" if limit is None else f"<= {limit}")
 
     def update_map(event=None):
         nonlocal hover
-        limit = round(score_var.get())
-        show_score_limit(limit)
+        limit = score_limit(score_var.get())
+        show_score_limit(score_var.get())
         matches = pd.Series(True, index=map_data.index)
         if borough_var.get() != "All boroughs":
             matches &= borough_names.eq(borough_var.get().casefold()).fillna(False)
         if cuisine_var.get() != "All cuisines":
             matches &= cuisine_names.eq(cuisine_var.get()).fillna(False)
-        if limit != all_scores:
+        if limit is not None:
             matches &= map_data["score"].le(limit).fillna(False)
         # Remove old event handlers before replacing points and the cached background.
         if hover is not None:
             hover.remove()
         ax.clear()
         hover = draw_restaurant_map(ax, map_data.loc[matches], boroughs)
+        # Filters redraw the full map, so discard navigation history for the old view.
+        toolbar.update()
         canvas.draw_idle()
 
     def apply_score(event=None):
-        score_var.set(round(score_var.get()))
         update_map()
 
     def cleanup(event):
