@@ -4,7 +4,13 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from data.inspection_data import load_inspection_data
-from visualizations import cuisine_distribution, restaurant_map, violation_distribution, scores_by_borough
+from visualizations import (
+    cuisine_distribution,
+    heatmap,
+    scores_by_borough,
+    violation_distribution,
+    restaurant_map,
+)
 
 
 APP_TITLE = "NYC Restaurant Inspections"
@@ -66,7 +72,10 @@ class VisualizationApp:
             "Restaurant map",
             lambda parent: restaurant_map.build_panel(parent, self.inspection_data),
         )
-        self._add_placeholder("Inspection trends")
+        self._add_panel(
+            "Restaurant/inspection heatmap",
+            lambda parent: heatmap.build_panel(parent, self.inspection_data),
+        )
 
     def _add_panel(self, title, build_panel):
         tab = ttk.Frame(self.notebook)
