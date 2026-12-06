@@ -4,4 +4,3 @@ __pycache__/
 *.py[cod]
 data/nyc_street_centerlines.gpkg
 data/nyc_street_counts_20261116.gpkg
-data/nyc_street_heatmap_20261116.npz
