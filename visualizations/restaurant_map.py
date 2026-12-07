@@ -250,6 +250,10 @@ class RegionMap:
         self.ax = ax
         self.rows = rows
         self.detail_plots = detail_plots
+        self.base_sizes = [plot.get_sizes().copy() for plot in detail_plots]
+        legend = ax.get_legend()
+        self.legend_handles = legend.legend_handles if legend is not None else []
+        self.legend_sizes = [handle.get_sizes().copy() for handle in self.legend_handles]
         self.summary_plot = ax.scatter([], [], color="#236a9c", alpha=0.65, zorder=5)
         self.labels = []
         self.hover = None
@@ -262,9 +266,16 @@ class RegionMap:
     def update(self, ax=None):
         west, east = sorted(self.ax.get_xlim())
         south, north = sorted(self.ax.get_ylim())
-        detailed = max(east - west, north - south) <= DETAIL_SPAN
-        for plot in self.detail_plots:
+        span = max(east - west, north - south)
+        detailed = span <= DETAIL_SPAN
+        # Grow diameter gently with zoom, capped at twice its original size.
+        diameter_scale = np.clip((DETAIL_SPAN / span) ** 0.25, 1, 2)
+        area_scale = diameter_scale ** 2
+        for plot, sizes in zip(self.detail_plots, self.base_sizes):
             plot.set_visible(detailed)
+            plot.set_sizes(sizes * area_scale)
+        for handle, sizes in zip(self.legend_handles, self.legend_sizes):
+            handle.set_sizes(sizes * area_scale)
         self.summary_plot.set_visible(not detailed)
         for label in self.labels:
             label.remove()
@@ -302,6 +313,12 @@ class RegionMap:
         self.hover = RestaurantHover(self.ax, hover_rows)
         if not detailed:
             self.hover.hit_areas = self.summary_plot.get_sizes()
+        else:
+            self.hover.hit_areas = (
+                hover_rows["score"].map(
+                    lambda score: score_to_area(score) if pd.notna(score) else 4
+                ).to_numpy() * area_scale
+            )
         self.ax.figure.canvas.draw_idle()
 
     def remove(self):
