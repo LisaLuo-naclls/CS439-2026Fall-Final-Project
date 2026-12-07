@@ -6,7 +6,6 @@ from tkinter import messagebox, ttk
 from data.inspection_data import load_inspection_data
 from visualizations import (
     cuisine_distribution,
-    heatmap,
     scores_by_borough,
     violation_distribution,
     restaurant_map,
@@ -71,10 +70,6 @@ class VisualizationApp:
         self._add_panel(
             "Restaurant map",
             lambda parent: restaurant_map.build_panel(parent, self.inspection_data),
-        )
-        self._add_panel(
-            "Restaurant/inspection heatmap",
-            lambda parent: heatmap.build_panel(parent, self.inspection_data),
         )
 
     def _add_panel(self, title, build_panel):

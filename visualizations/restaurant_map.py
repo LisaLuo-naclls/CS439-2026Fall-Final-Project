@@ -13,8 +13,8 @@ Large views show borough counts for the current filters; zoom into a small
 area to see individual restaurants.
 Higher scores mean more penalty points.
 Hover near a bubble to see its name, cuisine, inspection date, and full score.
-Use the toolbar Zoom tool to drag a rectangle around an area, Pan to move
-the map, and Home to restore the full map. Toggle Zoom/Pan off to use hover.
+Scroll over the map to zoom around the pointer; drag with the left button
+to pan. Use Reset view to restore the full map.
 
 Tkinter tab integration:
     panel = restaurant_map.build_panel(tab_frame, inspection_df)
@@ -35,25 +35,8 @@ import pandas as pd
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CSV_PATH = DATA_DIR / "all_inspections.csv"
 BOUNDARY_PATH = DATA_DIR / "Borough_Boundaries_20261116.geojson"
-DETAIL_SPAN = 0.24  # Show individual restaurants below this longitude/latitude span.
-MAP_ASPECT = 1 / np.cos(np.deg2rad(40.7))
-
-
-def constrain_map_view(ax):
-    """Expand the short dimension to keep geographic width/height within 1:2–2:1."""
-    west, east = sorted(ax.get_xlim())
-    south, north = sorted(ax.get_ylim())
-    width = (east - west) / MAP_ASPECT
-    height = north - south
-    if width > 2 * height:
-        centre = (south + north) / 2
-        ax.set_ylim(centre - width / 4, centre + width / 4, emit=False)
-        ax.callbacks.process("ylim_changed", ax)
-    elif height > 2 * width:
-        centre = (west + east) / 2
-        half_width = height * MAP_ASPECT / 4
-        ax.set_xlim(centre - half_width, centre + half_width, emit=False)
-        ax.callbacks.process("xlim_changed", ax)
+DETAIL_SPAN = 35000  # Projected metres, approximately the previous 0.24-degree view.
+MAP_ASPECT = 1  # EPSG:3857, matching the street heatmap.
 
 
 def load_map_data(csv_path=CSV_PATH):
@@ -145,8 +128,10 @@ def draw_restaurant_map(ax, map_data, boroughs):
         ax=ax, facecolor="#eeeeee", edgecolor="#777777", linewidth=0.6, zorder=1
     )
     ax.set_aspect(MAP_ASPECT, adjustable="box")
-    ax.set_xlim(ax.get_xlim())
-    ax.set_ylim(ax.get_ylim())
+    ax.margins(0)
+    ax.set_xlim(west, east)
+    ax.set_ylim(south, north)
+    ax.set_axis_off()
     if visible.empty:
         ax.text(
             0.5, 0.5, "No restaurants match the selected filters",
@@ -175,9 +160,87 @@ def draw_restaurant_map(ax, map_data, boroughs):
             [], [], s=4, color=missing_color, linewidths=0, label="Score unavailable"
         ))
     ax.legend(handles=handles, title="Inspection penalty points", loc="upper left")
-    ax.set(xlabel="Longitude", ylabel="Latitude", title="NYC Restaurant Inspection Scores")
+
 
     return RegionMap(ax, visible, [scored_plot, unscored_plot])
+
+
+class MapNavigation:
+    """Pointer-centred wheel zoom and left-drag panning, matching the heatmap."""
+
+    def __init__(self, ax, canvas):
+        self.ax = ax
+        self.canvas = canvas
+        self.home_limits = None
+        self.drag_start = None
+        self.connections = [
+            canvas.mpl_connect("scroll_event", self.on_scroll),
+            canvas.mpl_connect("button_press_event", self.on_press),
+            canvas.mpl_connect("motion_notify_event", self.on_drag),
+            canvas.mpl_connect("button_release_event", self.on_release),
+            canvas.mpl_connect("figure_leave_event", self.on_release),
+        ]
+
+    def set_view(self, xlim, ylim):
+        # Match heatmap bounds: cap the viewport at NYC and clamp panning.
+        if self.home_limits is not None:
+            (west, east), (south, north) = self.home_limits
+            width = min(xlim[1] - xlim[0], east - west)
+            height = min(ylim[1] - ylim[0], north - south)
+            left = min(max(sum(xlim) / 2 - width / 2, west), east - width)
+            bottom = min(max(sum(ylim) / 2 - height / 2, south), north - height)
+            xlim, ylim = (left, left + width), (bottom, bottom + height)
+        # Apply both limits before notifying the aggregation/hover controller.
+        self.ax.set_xlim(xlim, emit=False)
+        self.ax.set_ylim(ylim, emit=False)
+        self.ax.callbacks.process("ylim_changed", self.ax)
+        self.canvas.draw_idle()
+
+    def on_scroll(self, event):
+        if event.inaxes is not self.ax or event.xdata is None or event.ydata is None:
+            return
+        left, right = self.ax.get_xlim()
+        bottom, top = self.ax.get_ylim()
+        factor = np.exp(-0.18 * np.clip(event.step, -10, 10))
+        width = (right - left) * factor
+        height = (top - bottom) * factor
+        if min(width, height) < 20:
+            return
+        x, y = event.xdata, event.ydata
+        self.set_view(
+            (x + (left - x) * factor, x + (right - x) * factor),
+            (y + (bottom - y) * factor, y + (top - y) * factor),
+        )
+
+    def on_press(self, event):
+        if event.inaxes is self.ax and event.button == 1:
+            self.drag_start = (
+                event.x, event.y, self.ax.get_xlim(), self.ax.get_ylim(),
+                self.ax.bbox.width, self.ax.bbox.height,
+            )
+
+    def on_drag(self, event):
+        if self.drag_start is None:
+            return
+        x, y, xlim, ylim, width, height = self.drag_start
+        if (event.x - x) ** 2 + (event.y - y) ** 2 < 9:
+            return
+        dx = (event.x - x) * (xlim[1] - xlim[0]) / width
+        dy = (event.y - y) * (ylim[1] - ylim[0]) / height
+        self.set_view((xlim[0] - dx, xlim[1] - dx),
+                      (ylim[0] - dy, ylim[1] - dy))
+
+    def on_release(self, event):
+        self.drag_start = None
+
+    def reset(self):
+        self.drag_start = None
+        if self.home_limits is not None:
+            self.set_view(*self.home_limits)
+
+    def remove(self):
+        for connection in self.connections:
+            self.canvas.mpl_disconnect(connection)
 
 
 class RegionMap:
@@ -231,10 +294,6 @@ class RegionMap:
                 "Current filters and visible map area"
                 for row in hover_rows.itertuples()
             ]
-        self.ax.set_title(
-            "NYC Restaurants by Borough" if not detailed
-            else "NYC Restaurant Inspection Scores"
-        )
         legend = self.ax.get_legend()
         if legend is not None:
             legend.set_visible(detailed)
@@ -360,17 +419,81 @@ class RestaurantHover:
 
 
 def build_panel(parent, df=None):
+    """One restaurant-map entry with persistent bubble and heatmap views."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    frame = ttk.Frame(parent)
+    switches = ttk.Frame(frame, padding=(12, 8))
+    switches.pack(fill="x")
+    selected = tk.StringVar(value="Bubbles")
+    body = ttk.Frame(frame)
+    body.pack(fill="both", expand=True)
+    panels = {}
+    active = None
+
+    def switch_view():
+        nonlocal active
+        view = None
+        if active is not None and hasattr(panels[active], "ax"):
+            previous = panels[active]
+            view = (previous.ax.get_xlim(), previous.ax.get_ylim())
+            if active == "Heatmap":
+                previous._on_release(None)
+            else:
+                previous.navigation.on_release(None)
+        name = selected.get()
+        if name not in panels:
+            if name == "Bubbles":
+                panels[name] = _build_bubble_panel(body, df)
+            else:
+                if __package__:
+                    from . import heatmap
+                else:
+                    import heatmap
+                panels[name] = heatmap.build_panel(body, df)
+        for panel in panels.values():
+            panel.pack_forget()
+        target = panels[name]
+        target.pack(fill="both", expand=True)
+        if view is not None and hasattr(target, "ax"):
+            if name == "Bubbles":
+                target.navigation.set_view(*view)
+            else:
+                xlim, ylim = target._constrain_view(*view)
+                target.ax.set_xlim(xlim, emit=False)
+                target.ax.set_ylim(ylim, emit=False)
+                target.ax.callbacks.process("ylim_changed", target.ax)
+                target.canvas.draw_idle()
+        active = name
+
+    for name in ("Bubbles", "Heatmap"):
+        ttk.Radiobutton(
+            switches, text=name, value=name, variable=selected,
+            command=switch_view,
+        ).pack(side="left", padx=(0, 12))
+    switch_view()
+    return frame
+
+
+def _build_bubble_panel(parent, df=None):
     """Return a Tkinter panel using shared raw history or locally loaded data."""
     import tkinter as tk
     from tkinter import ttk
-    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
     from matplotlib.figure import Figure
 
     map_data = load_map_data() if df is None else prepare_data(df)
     boroughs = gpd.read_file(BOUNDARY_PATH)
     if boroughs.empty or boroughs.crs is None:
         raise ValueError("The borough boundary file must contain geometry and a CRS.")
-    boroughs = boroughs.to_crs("EPSG:4326")
+    boroughs = boroughs.to_crs("EPSG:3857")
+    # Keep prepare_data() geographic for other callers, and project only the display copy.
+    points = gpd.GeoSeries(
+        gpd.points_from_xy(map_data["longitude"], map_data["latitude"]),
+        index=map_data.index, crs="EPSG:4326",
+    ).to_crs("EPSG:3857")
+    map_data = map_data.assign(longitude=points.x, latitude=points.y)
 
     frame = ttk.Frame(parent, padding=(12, 10))
     controls = ttk.Frame(frame)
@@ -420,22 +543,20 @@ def build_panel(parent, df=None):
     if scores.empty:
         score_slider.state(["disabled"])
 
-    figure = Figure(figsize=(9, 6), layout="tight")
+    figure = Figure(figsize=(9, 6), dpi=72)
+    figure.subplots_adjust(left=0.01, right=0.99, bottom=0.01, top=0.99)
     canvas = FigureCanvasTkAgg(figure, master=frame)
-    class MapToolbar(NavigationToolbar2Tk):
-        def push_current(self):
-            # Correct completed zoom/pan views before storing navigation history.
-            for map_ax in self.canvas.figure.axes:
-                constrain_map_view(map_ax)
-            super().push_current()
-            self.canvas.draw_idle()
-
-    toolbar = MapToolbar(canvas, frame, pack_toolbar=False)
-    toolbar.pack(fill="x")
+    navigation_row = ttk.Frame(frame)
+    navigation_row.pack(fill="x", pady=(0, 5))
+    ttk.Label(navigation_row, text="Scroll to zoom | Left-drag to pan").pack(side="left")
+    reset_button = ttk.Button(navigation_row, text="Reset view")
+    reset_button.pack(side="right")
     canvas.get_tk_widget().pack(fill="both", expand=True)
     ax = figure.subplots()
     borough_names = map_data["BORO"].str.casefold()
     hover = None
+    navigation = MapNavigation(ax, canvas)
+    reset_button.configure(command=navigation.reset)
 
     def show_score_limit(value):
         limit = score_limit(value)
@@ -443,6 +564,7 @@ def build_panel(parent, df=None):
 
     def update_map(event=None):
         nonlocal hover
+        view = (ax.get_xlim(), ax.get_ylim()) if hover is not None else None
         limit = score_limit(score_var.get())
         show_score_limit(score_var.get())
         matches = pd.Series(True, index=map_data.index)
@@ -457,16 +579,19 @@ def build_panel(parent, df=None):
             hover.remove()
         ax.clear()
         hover = draw_restaurant_map(ax, map_data.loc[matches], boroughs)
-        # Filters redraw the full map, so discard navigation history for the old view.
-        toolbar.update()
+        navigation.home_limits = (ax.get_xlim(), ax.get_ylim())
+        if view is not None:
+            navigation.set_view(*view)
         canvas.draw_idle()
 
     def apply_score(event=None):
         update_map()
 
     def cleanup(event):
-        if event.widget is frame and hover is not None:
-            hover.remove()
+        if event.widget is frame:
+            navigation.remove()
+            if hover is not None:
+                hover.remove()
 
     borough_dropdown.bind("<<ComboboxSelected>>", update_map)
     cuisine_dropdown.bind("<<ComboboxSelected>>", update_map)
@@ -474,6 +599,9 @@ def build_panel(parent, df=None):
     score_slider.bind("<ButtonRelease-1>", apply_score)
     score_slider.bind("<KeyRelease>", apply_score)
     frame.bind("<Destroy>", cleanup, add="+")
+    frame.ax = ax
+    frame.canvas = canvas
+    frame.navigation = navigation
     update_map()
     return frame
 
@@ -483,7 +611,7 @@ def main():
 
     root = tk.Tk()
     root.title("NYC Restaurant Inspection Scores")
-    root.geometry("1000x750")
+    root.geometry("1100x780")
     build_panel(root).pack(fill="both", expand=True)
     root.mainloop()
 
