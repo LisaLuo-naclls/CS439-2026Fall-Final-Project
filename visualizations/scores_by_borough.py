@@ -58,6 +58,12 @@ def prepare_data(raw_df):
     df["SCORE"] = pd.to_numeric(df["SCORE"], errors="coerce")
     df["SCORE"] = df["SCORE"].where(df["SCORE"] >= 0)
 
+    # adding the cuisine filter to the viz
+    if "CUISINE DESCRIPTION" in df:
+        df["CUISINE DESCRIPTION"] = (
+            df["CUISINE DESCRIPTION"].astype("string").str.strip()
+        )
+
     # only keeping inspection dates after 1/1/2021
     valid = df["BORO"].isin(BORO_MAP.values()) & (df["INSPECTION DATE"] >= "2021-01-01")
     df = df.loc[valid].copy()
@@ -91,11 +97,15 @@ class BoroughScorePanel(ttk.Frame):
 
         # loading the data
         raw_df = load_data() if df is None else df
-        self.df, self.avg_table = prepare_data(raw_df)
+        self.full_df, self.avg_table = prepare_data(raw_df)
+        self.df = self.full_df
         self.months = list(self.avg_table.index)
         self.monthly_groups = {
             key: group for key, group in self.df.groupby(["BORO", "month_year"])
         }
+
+        # creating the cuisine filter
+        self._build_cuisine_filter()
 
         self.month_idx = 0
         self.hovered_boro = None
@@ -214,11 +224,10 @@ class BoroughScorePanel(ttk.Frame):
         )
 
         cbar_ax = self.figure.add_axes([0.045, 0.22, 0.018, 0.34])
-        cbar = self.figure.colorbar(
-            cm.ScalarMappable(cmap=self.cmap, norm=self.norm), cax=cbar_ax
-        )
-        cbar.ax.set_title("Average Score", fontsize=9, color="#444444", pad=8)
-        cbar.outline.set_visible(False)
+        self.mappable = cm.ScalarMappable(cmap=self.cmap, norm=self.norm)
+        self.cbar = self.figure.colorbar(self.mappable, cax=cbar_ax)
+        self.cbar.ax.set_title("Average Score", fontsize=9, color="#444444", pad=8)
+        self.cbar.outline.set_visible(False)
 
         # little help box with text
         self.figure.legend(
@@ -356,6 +365,68 @@ class BoroughScorePanel(ttk.Frame):
             self.hovered_boro = hovered
             self._highlight_borough(hovered)
             self.canvas.draw_idle()
+
+    # filter for the cuisine selectioin
+    def _build_cuisine_filter(self):
+        controls = ttk.Frame(self)
+        controls.pack(fill="x", pady=(0, 4))
+
+        cuisines = []
+        if "CUISINE DESCRIPTION" in self.full_df:
+            scored = self.full_df.dropna(subset=["SCORE"])
+            cuisines = sorted(
+                (c for c in scored["CUISINE DESCRIPTION"].dropna().unique() if c),
+                key=str.casefold,
+            )
+
+        ttk.Label(controls, text="Cuisine:").pack(side="left", padx=(4, 6))
+        self.cuisine_var = tk.StringVar(value="All cuisines")
+        dropdown = ttk.Combobox(
+            controls,
+            textvariable=self.cuisine_var,
+            values=["All cuisines"] + cuisines,
+            state="readonly",
+            width=28,
+        )
+        dropdown.pack(side="left")
+        dropdown.bind("<<ComboboxSelected>>", self._on_cuisine_change)
+
+    # helper function to refresh the map
+    def _on_cuisine_change(self, event=None):
+        selected = self.cuisine_var.get()
+        if selected == "All cuisines":
+            self.df = self.full_df
+        else:
+            self.df = self.full_df[self.full_df["CUISINE DESCRIPTION"] == selected]
+
+        # recalc the monthly averages
+        self.avg_table = (
+            self.df.pivot_table(
+                index="month_year", columns="BORO", values="SCORE", aggfunc="mean"
+            )
+            .reindex(index=self.months, columns=BORO_MAP.values())
+        )
+        self.monthly_groups = {
+            key: group for key, group in self.df.groupby(["BORO", "month_year"])
+        }
+
+        # render the color bar again
+        valid_scores = self.avg_table.stack()
+        if not valid_scores.empty:
+            vmin = float(valid_scores.min())
+            vmax = float(valid_scores.max())
+            self.norm = mcolors.Normalize(vmin=vmin, vmax=max(vmax, vmin + 1.0))
+            self.mappable.set_norm(self.norm)
+            self.cbar.update_normal(self.mappable)
+
+        # update line chart
+        for boro, line in self.lines.items():
+            line.set_ydata(self.avg_table[boro])
+        self.ax_line.relim()
+        self.ax_line.autoscale_view(scalex=False, scaley=True)
+
+        # reset the month
+        self._set_month(self.month_idx)
 
 
 def build_panel(parent, df=None):
