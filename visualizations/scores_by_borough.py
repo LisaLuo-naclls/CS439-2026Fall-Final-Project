@@ -73,8 +73,9 @@ def prepare_data(raw_df):
     df["month_year"] = df["INSPECTION DATE"].dt.to_period("M").astype(str)
 
     # getting all months
+    start_month = pd.Period(f"{df['INSPECTION DATE'].min().year}-01", freq="M")
     all_months = pd.period_range(
-        df["INSPECTION DATE"].min().to_period("M"),
+        start_month,
         df["INSPECTION DATE"].max().to_period("M"),
         freq="M",
     ).astype(str)
