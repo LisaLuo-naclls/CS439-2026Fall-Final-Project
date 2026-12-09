@@ -165,7 +165,8 @@ def borough_comparison(
     citation in the borough. Each code's share has its own numerator, so
     percentages in a column need NOT add up to 100% in Restaurants mode.
     """
-    out = np.zeros((len(codes), len(BOROUGHS)), dtype=float)
+    # No eligible records means the percentage is undefined, not zero.
+    out = np.full((len(codes), len(BOROUGHS)), np.nan, dtype=float)
     for j, borough in enumerate(BOROUGHS):
         part = df[df["BORO"].eq(borough)]
         denominator = part["CAMIS"].nunique() if measure == "Restaurants" else len(part)
@@ -304,8 +305,12 @@ def draw_heatmap(fig: Figure, grid: np.ndarray, codes: list[str], measure: str):
                 ha="center", va="center", transform=ax.transAxes, color=MUTED)
         return ax
 
-    ax.imshow(grid, cmap="YlGnBu", aspect="auto", vmin=0,
-              vmax=max(1.0, float(grid.max())))
+    valid = grid[np.isfinite(grid)]
+    max_value = float(valid.max()) if valid.size else 0.0
+    cmap = matplotlib.colormaps["YlGnBu"].copy()
+    cmap.set_bad("#E7EBEF")
+    ax.imshow(np.ma.masked_invalid(grid), cmap=cmap, aspect="auto", vmin=0,
+              vmax=max(1.0, max_value))
     ax.set_xticks(range(len(BOROUGHS)), ["Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Is."])
     ax.tick_params(axis="x", labelrotation=30, labelsize=8.8,
                    colors=TEXT, length=0, pad=10)
@@ -314,8 +319,10 @@ def draw_heatmap(fig: Figure, grid: np.ndarray, codes: list[str], measure: str):
     for i in range(grid.shape[0]):
         for j in range(grid.shape[1]):
             val = grid[i, j]
-            ink = WHITE if val > grid.max() * 0.60 else TEXT
-            ax.text(j, i, f"{val:.1f}%", ha="center", va="center",
+            missing = not np.isfinite(val)
+            ink = WHITE if not missing and val > max_value * 0.60 else TEXT
+            label = "N/A" if missing else f"{val:.1f}%"
+            ax.text(j, i, label, ha="center", va="center",
                     fontsize=8.5, color=ink, fontweight="medium")
     ax.set_xticks(np.arange(-0.5, len(BOROUGHS), 1), minor=True)
     ax.set_yticks(np.arange(-0.5, len(codes), 1), minor=True)
@@ -603,10 +610,13 @@ def build_panel(parent, df: pd.DataFrame | None = None):
             denominator = int(state["borough_totals"].loc[borough, measure.lower()])
         unit = ("restaurants with recorded violations"
                 if measure == "Restaurants" else "recorded citations")
-        note = (
-            f"{borough}  ·  {value:.1f}% of {unit}  ·  "
-            f"{numerator:,} / {denominator:,}"
-        )
+        if denominator == 0:
+            note = f"{borough}  ·  N/A: no matching records"
+        else:
+            note = (
+                f"{borough}  ·  {value:.1f}% of {unit}  ·  "
+                f"{numerator:,} / {denominator:,}"
+            )
         heat_hover.show(
             ("heat", code, borough), code_heading(code),
             full_description(code), note
