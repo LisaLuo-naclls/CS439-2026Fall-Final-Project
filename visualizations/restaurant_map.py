@@ -31,6 +31,11 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
+try:
+    from visualizations import shared_filters
+except ImportError:  # running this file directly from the visualizations folder
+    import shared_filters
+
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CSV_PATH = DATA_DIR / "all_inspections.csv"
@@ -610,8 +615,29 @@ def _build_bubble_panel(parent, df=None):
             if hover is not None:
                 hover.remove()
 
-    borough_dropdown.bind("<<ComboboxSelected>>", update_map)
-    cuisine_dropdown.bind("<<ComboboxSelected>>", update_map)
+    token = object()  # marks changes made by this tab
+
+    def publish_filters(event=None):
+        """Borough and cuisine are shared with the other tabs."""
+        shared_filters.filters.set(
+            borough=None if borough_var.get() == "All boroughs" else borough_var.get(),
+            cuisine=None if cuisine_var.get() == "All cuisines" else cuisine_var.get(),
+            source=token,
+        )
+        update_map()
+
+    def apply_shared_filters():
+        """Another tab changed the borough or cuisine: follow it."""
+        borough_var.set(shared_filters.filters.borough or "All boroughs")
+        cuisine_var.set(shared_filters.filters.cuisine or "All cuisines")
+        update_map()
+
+    borough_dropdown.bind("<<ComboboxSelected>>", publish_filters)
+    cuisine_dropdown.bind("<<ComboboxSelected>>", publish_filters)
+    shared_filters.link(frame, apply_shared_filters, token)
+    # Start from whatever the other tabs have selected
+    borough_var.set(shared_filters.filters.borough or "All boroughs")
+    cuisine_var.set(shared_filters.filters.cuisine or "All cuisines")
     score_slider.configure(command=show_score_limit)
     score_slider.bind("<ButtonRelease-1>", apply_score)
     score_slider.bind("<KeyRelease>", apply_score)

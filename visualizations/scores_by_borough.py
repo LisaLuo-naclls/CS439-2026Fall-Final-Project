@@ -20,6 +20,11 @@ from matplotlib.figure import Figure
 import pandas as pd
 from shapely.geometry import Point
 
+try:
+    from visualizations import shared_filters
+except ImportError:  # running this file directly from the visualizations folder
+    import shared_filters
+
 BORO_MAP = {
     "1": "Manhattan",
     "2": "Bronx",
@@ -95,6 +100,8 @@ class BoroughScorePanel(ttk.Frame):
 
     def __init__(self, parent, df=None):
         super().__init__(parent, padding=(10, 8))
+        self._token = object()  # marks changes made by this tab
+        self.selected_boro = shared_filters.filters.borough
 
         # loading the data
         raw_df = load_data() if df is None else df
@@ -138,8 +145,13 @@ class BoroughScorePanel(ttk.Frame):
 
         self.canvas.mpl_connect("motion_notify_event", self._on_hover)
         self.canvas.mpl_connect("figure_leave_event", self._on_hover)
+        self.canvas.mpl_connect("button_press_event", self._on_click)
 
         self._set_month(0)
+
+        # Borough and cuisine are shared with the other tabs
+        shared_filters.link(self, self._apply_shared, self._token)
+        self._apply_shared()
 
     # draws the map from the geojson file for the boroughs
     def _draw_map(self):
@@ -237,7 +249,7 @@ class BoroughScorePanel(ttk.Frame):
         )
         self.figure.text(
             0.97, 0.02,
-            "Hover over a borough to view additional details.\n"
+            "Hover over a borough for details; click it to keep it selected.\n"
             "Drag the slider at the bottom to select the month.\n"
             "Lower scores indicate a more safety-compliant restaurant.",
             fontsize=8.5, color="#333333", ha="right", va="bottom",
@@ -310,8 +322,9 @@ class BoroughScorePanel(ttk.Frame):
                 collection.set_facecolor(self.cmap(self.norm(score)))
                 self.labels[boro].set_text(f"{boro}\n{score:.2f}")
 
-        if self.hovered_boro is not None:
-            self._highlight_borough(self.hovered_boro)
+        target = self.hovered_boro or self.selected_boro
+        if target is not None:
+            self._highlight_borough(target)
 
         self.canvas.draw_idle()
 
@@ -364,8 +377,42 @@ class BoroughScorePanel(ttk.Frame):
 
         if hovered != self.hovered_boro:
             self.hovered_boro = hovered
-            self._highlight_borough(hovered)
+            self._highlight_borough(hovered or self.selected_boro)
             self.canvas.draw_idle()
+
+    def _borough_at(self, event):
+        """Name of the borough under the mouse on the map, or None."""
+        if event.inaxes != self.ax_map or event.xdata is None:
+            return None
+        point = Point(event.xdata, event.ydata)
+        for boro, geom in self.geometries.items():
+            if geom.contains(point):
+                return boro
+        return None
+
+    def _on_click(self, event):
+        """Click a borough to keep it selected (shared with the other tabs);
+        click it again, or the water, to clear."""
+        if event.inaxes != self.ax_map:
+            return
+        clicked = self._borough_at(event)
+        self._select_borough(None if clicked in (None, self.selected_boro) else clicked,
+                             publish=True)
+
+    def _select_borough(self, name, publish=False):
+        self.selected_boro = name
+        if publish:
+            shared_filters.filters.set(borough=name, source=self._token)
+        self._highlight_borough(self.hovered_boro or self.selected_boro)
+        self.canvas.draw_idle()
+
+    def _apply_shared(self):
+        """Another tab changed the borough or cuisine: follow it."""
+        cuisine = shared_filters.filters.cuisine or "All cuisines"
+        if self.cuisine_var.get() != cuisine:
+            self.cuisine_var.set(cuisine)
+            self._apply_cuisine()
+        self._select_borough(shared_filters.filters.borough)
 
     # filter for the cuisine selectioin
     def _build_cuisine_filter(self):
@@ -394,6 +441,14 @@ class BoroughScorePanel(ttk.Frame):
 
     # helper function to refresh the map
     def _on_cuisine_change(self, event=None):
+        selected = self.cuisine_var.get()
+        shared_filters.filters.set(
+            cuisine=None if selected == "All cuisines" else selected,
+            source=self._token,
+        )
+        self._apply_cuisine()
+
+    def _apply_cuisine(self):
         selected = self.cuisine_var.get()
         if selected == "All cuisines":
             self.df = self.full_df

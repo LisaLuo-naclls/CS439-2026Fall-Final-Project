@@ -29,10 +29,16 @@ import numpy as np
 import pandas as pd
 from data.inspection_data import DATA_DIR, load_inspection_data
 
+try:
+    from visualizations import shared_filters
+except ImportError:  # running this file directly from the visualizations folder
+    import shared_filters
+
 
 REQUIRED = [
     "CAMIS", "BORO", "INSPECTION DATE", "INSPECTION TYPE",
     "VIOLATION CODE", "VIOLATION DESCRIPTION", "CRITICAL FLAG",
+    "CUISINE DESCRIPTION",
 ]
 BOROUGHS = ["Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Island"]
 SEVERITIES = ["Critical", "Not Critical"]
@@ -95,6 +101,7 @@ def prepare_data(raw_df: pd.DataFrame) -> pd.DataFrame:
     df["INSPECTION DATE"] = pd.to_datetime(df["INSPECTION DATE"], errors="coerce")
     df["VIOLATION CODE"] = df["VIOLATION CODE"].astype("string").str.strip()
     df["CRITICAL FLAG"] = df["CRITICAL FLAG"].astype("string").str.strip()
+    df["CUISINE DESCRIPTION"] = df["CUISINE DESCRIPTION"].astype("string").str.strip()
     df["VIOLATION DESCRIPTION"] = df["VIOLATION DESCRIPTION"].fillna("").astype(str)
     df = df[
         df["CAMIS"].notna()
@@ -124,11 +131,14 @@ def filter_data(
     borough: str = "All boroughs",
     year: int | None = None,
     severity: str = "Both",
+    cuisine: str = "All cuisines",
 ) -> pd.DataFrame:
     """Apply filters to records."""
     mask = pd.Series(True, index=df.index)
     if borough != "All boroughs":
         mask &= df["BORO"].eq(borough)
+    if cuisine != "All cuisines":
+        mask &= df["CUISINE DESCRIPTION"].eq(cuisine).fillna(False).astype(bool)
     if year is not None:
         mask &= df["YEAR"].eq(year)
     if severity != "Both":
@@ -336,6 +346,8 @@ def build_panel(parent, df: pd.DataFrame | None = None):
     descriptions = descriptions_for_codes(data)
     severities = severity_for_codes(data)
     all_years = sorted(data["YEAR"].unique().tolist(), reverse=True)
+    cuisines = sorted((c for c in data["CUISINE DESCRIPTION"].dropna().unique() if c),
+                      key=str.casefold)
 
     frame = tk.Frame(parent, bg=BACKGROUND, padx=18, pady=15)
 
@@ -365,6 +377,7 @@ def build_panel(parent, df: pd.DataFrame | None = None):
         return menu
 
     borough_cb = add_dropdown("Borough", ["All boroughs"] + BOROUGHS, 15)
+    cuisine_cb = add_dropdown("Cuisine", ["All cuisines"] + cuisines, 24)
     year_cb = add_dropdown("Inspection year", ["All available"] + [str(y) for y in all_years], 14)
     severity_cb = add_dropdown("Severity", ["Both"] + SEVERITIES, 13)
     metric_cb = add_dropdown("Count", ["Citations", "Restaurants"], 12)
@@ -507,8 +520,10 @@ def build_panel(parent, df: pd.DataFrame | None = None):
         year = None if year_text == "All available" else int(year_text)
         severity = selections["Severity"].get()
         measure = selections["Count"].get()
-        subset = filter_data(data, borough=borough, year=year, severity=severity)
-        citywide = filter_data(data, year=year, severity=severity)
+        cuisine = selections["Cuisine"].get()
+        subset = filter_data(data, borough=borough, year=year,
+                             severity=severity, cuisine=cuisine)
+        citywide = filter_data(data, year=year, severity=severity, cuisine=cuisine)
         counts = count_by_code(subset, measure)
         stat_vars[0].set(f"{len(subset):,}")
         stat_vars[1].set(f"{subset['CAMIS'].nunique():,}")
@@ -603,9 +618,34 @@ def build_panel(parent, df: pd.DataFrame | None = None):
     heat_canvas.mpl_connect("figure_leave_event", heat_hover.hide)
     bar_canvas.get_tk_widget().bind("<Leave>", bar_hover.hide, add="+")
     heat_canvas.get_tk_widget().bind("<Leave>", heat_hover.hide, add="+")
-    for widget in (borough_cb, year_cb, severity_cb, metric_cb):
-        widget.bind("<<ComboboxSelected>>", lambda _evt: refresh())
+    token = object()  # marks changes made by this tab
 
+    def publish_filters(_evt=None):
+        """Borough and cuisine are shared with the other tabs."""
+        borough = selections["Borough"].get()
+        cuisine = selections["Cuisine"].get()
+        shared_filters.filters.set(
+            borough=None if borough == "All boroughs" else borough,
+            cuisine=None if cuisine == "All cuisines" else cuisine,
+            source=token,
+        )
+        refresh()
+
+    def apply_shared_filters():
+        """Another tab changed the borough or cuisine: follow it."""
+        selections["Borough"].set(shared_filters.filters.borough or "All boroughs")
+        selections["Cuisine"].set(shared_filters.filters.cuisine or "All cuisines")
+        refresh()
+
+    for widget in (year_cb, severity_cb, metric_cb):
+        widget.bind("<<ComboboxSelected>>", lambda _evt: refresh())
+    for widget in (borough_cb, cuisine_cb):
+        widget.bind("<<ComboboxSelected>>", publish_filters)
+    shared_filters.link(frame, apply_shared_filters, token)
+
+    # Start from whatever the other tabs have selected
+    selections["Borough"].set(shared_filters.filters.borough or "All boroughs")
+    selections["Cuisine"].set(shared_filters.filters.cuisine or "All cuisines")
     refresh()
     frame.chart_interactions = {
         "bar_hover": bar_hover, "heat_hover": heat_hover,

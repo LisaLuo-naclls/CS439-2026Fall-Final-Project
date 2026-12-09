@@ -19,6 +19,8 @@ HOW IT WORKS
     The map then colors each borough by that cuisine's count (or share) on a
     fixed scale, and the chart ranks the five boroughs.
     Press Esc or "Clear" to leave focus mode. "Reset all" restores everything.
+  * Borough and cuisine are SHARED with the other tabs (see shared_filters.py):
+    pick one here and the other tabs follow, and the other way round.
 """
 
 import functools
@@ -41,6 +43,11 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Polygon
 from matplotlib.path import Path
 from matplotlib.ticker import FuncFormatter, MaxNLocator  # noqa: F401
+
+try:
+    from visualizations import shared_filters
+except ImportError:  # running this file directly from the visualizations folder
+    import shared_filters
 
 BOROUGHS = ["All", "Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Island"]
 
@@ -377,11 +384,15 @@ class BoroughMap:
             self.focus = None
             self._restyle()
 
-    def reset_selection(self):
-        """Back to 'All boroughs' without calling on_select."""
-        self.selected = "All"
+    def select_quietly(self, name):
+        """Select a borough ("All" or a name) without calling on_select."""
+        self.selected = name
         self.hovered = None
         self._restyle()
+
+    def reset_selection(self):
+        """Back to 'All boroughs' without calling on_select."""
+        self.select_quietly("All")
 
     @_with_font
     def _draw_legend_ticks(self, metric):
@@ -792,7 +803,15 @@ def build_panel(parent, df):
     state = {"last_key": None, "counts": None, "total": 0, "start": 0,
              "cuisine": None, "visible": [], "focus_order": []}
 
-    borough_map = BoroughMap(on_select=lambda _name: refresh())
+    shared = shared_filters.filters
+    token = object()  # marks changes made by this tab
+
+    def on_borough_picked(name):
+        shared.set(borough=None if name == "All" else name, source=token)
+        refresh()
+
+    borough_map = BoroughMap(on_select=on_borough_picked,
+                             selected=shared.borough or "All")
     map_canvas = FigureCanvasTkAgg(borough_map.fig, master=body)
     map_widget = map_canvas.get_tk_widget()
     map_widget.pack(side="left", fill="y", padx=(16, 0), pady=8)
@@ -868,8 +887,10 @@ def build_panel(parent, df):
             state["start"] = 0
             redraw_chart()
 
-    def set_cuisine(name):
+    def set_cuisine(name, publish=True):
         """Enter cuisine focus mode for `name`, or leave it with None."""
+        if publish:
+            shared.set(cuisine=name, source=token)
         state["cuisine"] = name
         cuisine_var.set(name or "")
         cuisine_box.config(values=cuisines)
@@ -879,6 +900,7 @@ def build_panel(parent, df):
 
     def reset_all():
         """Back to the starting view: all boroughs, all years, no cuisine."""
+        shared.set(borough=None, source=token)
         borough_map.reset_selection()
         all_years_var.set(True)
         slider.set(max_year)
@@ -1000,8 +1022,16 @@ def build_panel(parent, df):
     slider.config(command=on_slider_move)
     slider.bind("<ButtonRelease-1>", on_slider_release)
 
+    def apply_shared():
+        """Another tab changed the borough or cuisine: follow it."""
+        borough_map.select_quietly(shared.borough or "All")
+        set_cuisine(shared.cuisine, publish=False)
+
+    shared_filters.link(frame, apply_shared, token)
+
     update_slider_look()  # starts greyed out because "All years" is checked
-    set_cuisine(None)     # starts in normal mode (also draws the first chart)
+    # Start from whatever the other tabs have selected (also draws the first chart)
+    set_cuisine(shared.cuisine, publish=False)
     return frame
 
 
