@@ -5,6 +5,7 @@ from tkinter import messagebox, ttk
 
 from data.inspection_data import load_inspection_data
 from visualizations import (
+    intro,
     cuisine_distribution,
     scores_by_borough,
     violation_distribution,
@@ -53,6 +54,10 @@ class VisualizationApp:
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
 
+        self._add_panel(
+            "Scores & codes",
+            lambda parent: intro.build_panel(parent, self.inspection_data),
+        )
         self._add_panel(
             "Cuisine distribution",
             lambda parent: cuisine_distribution.build_panel(

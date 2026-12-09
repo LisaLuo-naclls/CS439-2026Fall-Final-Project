@@ -1,18 +1,16 @@
 """
-Intro page: how to use the app and how to read the scores and codes.
+Guide page: what the inspection scores mean, and a lookup for violation codes.
 
-Place this file in the visualizations/ folder of the repo.
+Place this file in the visualizations/ folder.
 
-Add it as the FIRST tab in main.py (two lines):
-    from visualizations import intro                      # with the other imports
-    self._add_panel("Start here",                         # before the other _add_panel calls
+Add it to main.py (two small edits):
+    from visualizations import intro                       # with the other imports
+    self._add_panel("Scores & codes",                      # before the other _add_panel calls
                     lambda parent: intro.build_panel(parent, self.inspection_data))
 
-The four "steps" are clickable and jump to the matching tab. A tab is found by
-a keyword in its title (see STEPS below), so renaming a tab only matters if the
-keyword disappears from the new name.
-
-Run on its own:   python intro.py
+The code lookup is built from the shared inspection data (VIOLATION CODE,
+VIOLATION DESCRIPTION and CRITICAL FLAG columns), so it always matches the
+other tabs. Run on its own:   python intro.py   (loads nothing: shows scores only)
 """
 
 import tkinter as tk
@@ -28,76 +26,46 @@ from matplotlib.patches import Circle, FancyBboxPatch
 from matplotlib.textpath import TextToPath
 
 # ----------------------------------------------------------------------
-# Content (edit the words here)
-# ----------------------------------------------------------------------
-TITLE = "NYC Restaurant Inspections"
-SUBTITLE = "Find where to eat, and how clean it is, in four steps."
-
-# keys: words looked for (in order) in the tab titles to find the tab to open
-STEPS = [
-    dict(title="Pick your dealbreaker",
-         body="Choose a violation you can't stand, like mice, and see which "
-              "boroughs have the most.",
-         tab="Violation distribution", keys=("violation",)),
-    dict(title="Find your food",
-         body="Choose a borough, then click a cuisine to see where it is "
-              "most common.",
-         tab="Cuisine distribution", keys=("cuisine",)),
-    dict(title="Zoom in on the map",
-         body="Filter to your cuisine and find the streets and restaurants "
-              "with the best scores.",
-         tab="Restaurant map", keys=("restaurant map", "heatmap", "map")),
-    dict(title="Check the trend",
-         body="Optional: see whether that area has been getting cleaner or "
-              "worse over time.",
-         tab="Scores over time", keys=("score",)),
-]
-
-SCORE_TEXT = ("Every violation adds penalty points, so a lower score means "
-              "a cleaner restaurant.")
-# (label inside chip, grade shown under it, chip color, chip text color)
-SCORE_CHIPS = [
-    ("\u226413", "A", "#1a9850", "white"),
-    ("14\u201327", "B", "#fee08b", "#2B2622"),
-    ("28\u201350", "C", "#f46d43", "white"),
-    ("50+", "C", "#a50026", "white"),
-]
-SCORE_NOTE = "Grades N, Z and P mean not graded yet."
-
-CRITICAL_COLOR = "#CC6B4E"      # same colors as the violation tab
-NONCRITICAL_COLOR = "#4385A5"
-FLAGS = [
-    ("Critical", CRITICAL_COLOR, "most likely to make people sick"),
-    ("Not critical", NONCRITICAL_COLOR, "general upkeep"),
-]
-# (code, short description, is_critical)
-CODES = [
-    ("04L", "Evidence of mice", True),
-    ("02G", "Cold food kept too warm", True),
-    ("08A", "Conditions that attract pests", False),
-    ("10F", "Unclean non-food surfaces", False),
-]
-
-NOTES = [
-    "Only restaurants open when the data was posted (Nov 2026) are included.",
-    "Each restaurant counts once, by its latest inspection up to the year you pick.",
-    "Records are sparse before 2022, so earlier years look thin.",
-    "Source: NYC Department of Health inspection results.",
-]
-
-# ----------------------------------------------------------------------
 # Look (same palette as the cuisine tab)
 # ----------------------------------------------------------------------
 _CMAP = matplotlib.colormaps["YlOrRd"]
 BG = "#FFFFFF"
 CARD = "#FAF6F2"
-CARD_HOVER = "#F5EBE1"
+CARD_SELECTED = "#F5EBE1"
 INK = "#2B2622"
 INK_SOFT = "#6F665F"
 INK_FAINT = "#A39A93"
-ACCENT = to_hex(_CMAP(0.60))        # same orange as the bars in the cuisine tab
-ACCENT_DARK = "#D9531E"              # number badges and "open tab" links (burnt orange)
+ACCENT = to_hex(_CMAP(0.60))
 
+
+# ----------------------------------------------------------------------
+# Content (edit the words here)
+# ----------------------------------------------------------------------
+TITLE = "Scores and codes"
+
+SCORE_TITLE = "What the scores mean"
+# (range shown in the chip, grade text, chip color, chip text color)
+SCORE_ROWS = [
+    ("\u226413", "Grade A", "#1a9850", "white"),
+    ("14\u201327", "Grade B", "#fee08b", "#2B2622"),
+    ("28+", "Grade C", "#f46d43", "white"),
+]
+SCORE_NOTE = "Grades N, Z and P mean not graded yet."
+
+CRITICAL_COLOR = "#CC6B4E"      # same colors as the violation tab
+NONCRITICAL_COLOR = "#4385A5"
+FLAG_TITLE = "Critical or not?"
+FLAGS = [
+    ("Critical", CRITICAL_COLOR,
+     "Most likely to make people sick, like food at the wrong temperature or mice."),
+    ("Not critical", NONCRITICAL_COLOR,
+     "General upkeep, like dirty surfaces."),
+    ("Not applicable", INK_FAINT,
+     "Other rules, like tobacco sales."),
+]
+
+LOOKUP_TITLE = "Violation code lookup"
+LOOKUP_HINT = "Type a code (like 04L) or a word (like mice)."
 
 def _pick_font():
     available = {f.name for f in font_manager.fontManager.ttflist}
@@ -109,14 +77,70 @@ def _pick_font():
 
 FONT = _pick_font()
 
-# The page is designed on a 1100 x 700 canvas and scaled to fit the window.
-W, H = 1100, 690
-MARGIN = 40
+
+# ----------------------------------------------------------------------
+# Violation code table (pure data, no windows)
+# ----------------------------------------------------------------------
+def build_code_table(df):
+    """
+    One row per violation code from the shared inspection data:
+    [{"code": "04L", "flag": "Critical", "description": "..."}, ...] sorted by code.
+    The most common description and flag are used when a code has several.
+    Returns [] if the needed columns are missing.
+    """
+    need = ["VIOLATION CODE", "VIOLATION DESCRIPTION", "CRITICAL FLAG"]
+    if df is None or any(column not in df.columns for column in need):
+        return []
+
+    data = df[need].dropna(subset=["VIOLATION CODE"]).copy()
+    data["VIOLATION CODE"] = data["VIOLATION CODE"].astype(str).str.strip()
+    data = data[data["VIOLATION CODE"] != ""]
+    data["VIOLATION DESCRIPTION"] = (
+        data["VIOLATION DESCRIPTION"].fillna("").astype(str)
+        .str.replace(r"\s+", " ", regex=True).str.strip()
+    )
+    data["CRITICAL FLAG"] = data["CRITICAL FLAG"].astype(str).str.strip()
+
+    # Count each (code, description) and (code, flag) pair once, then take the top
+    descriptions = (data[data["VIOLATION DESCRIPTION"] != ""]
+                    .groupby(["VIOLATION CODE", "VIOLATION DESCRIPTION"]).size()
+                    .reset_index(name="n")
+                    .sort_values("n", ascending=False)
+                    .drop_duplicates("VIOLATION CODE")
+                    .set_index("VIOLATION CODE")["VIOLATION DESCRIPTION"])
+    flags = (data[data["CRITICAL FLAG"].isin(("Critical", "Not Critical", "Not Applicable"))]
+             .groupby(["VIOLATION CODE", "CRITICAL FLAG"]).size()
+             .reset_index(name="n")
+             .sort_values("n", ascending=False)
+             .drop_duplicates("VIOLATION CODE")
+             .set_index("VIOLATION CODE")["CRITICAL FLAG"])
+
+    rows = []
+    for code in sorted(data["VIOLATION CODE"].unique()):
+        flag = flags.get(code, "")
+        rows.append({
+            "code": code,
+            "flag": {"Not Critical": "Not critical",
+                     "Not Applicable": "Not applicable"}.get(flag, flag),
+            "description": descriptions.get(code, "No description available."),
+        })
+    return rows
+
+
+def filter_codes(rows, query):
+    """Rows whose code or description contains the text (ignoring case)."""
+    query = query.strip().casefold()
+    if not query:
+        return list(rows)
+    return [row for row in rows
+            if query in row["code"].casefold()
+            or query in row["description"].casefold()]
 
 
 # ----------------------------------------------------------------------
-# Text measuring and wrapping (so every line fits its card)
+# Left side: the score explanation, drawn as a picture
 # ----------------------------------------------------------------------
+W, H = 390, 500  # design size; scaled to fit the available space
 _TEXT_TO_PATH = TextToPath()
 
 
@@ -143,28 +167,19 @@ def wrap(text, size, max_width, bold=False):
     return lines
 
 
-# ----------------------------------------------------------------------
-# Drawing
-# ----------------------------------------------------------------------
-def render(fig, hover=None):
-    """
-    Draw the whole page onto `fig` (replacing what was there), scaled to the
-    figure size. Returns [(x0, y0, x1, y1, step_index), ...] for the clickable
-    step cards, in design coordinates.
-    """
+def render_scores(fig):
+    """Draw the score explanation onto `fig`, scaled to its size (top-left)."""
     fig.clear()
     fig.set_facecolor(BG)
     width_px, height_px = fig.get_size_inches() * fig.dpi
     scale = max(min(width_px / W, height_px / H), 0.4)
-    pad_x = (width_px / scale - W) / 2
-    pad_y = (height_px / scale - H) / 2
 
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_axis_off()
-    ax.set_xlim(-pad_x, W + pad_x)
-    ax.set_ylim(H + pad_y, -pad_y)  # y grows downward, like a page
+    ax.set_xlim(0, width_px / scale)
+    ax.set_ylim(height_px / scale, 0)  # y grows downward, content hugs the top
 
-    def points(size):  # design pixels -> font points at the current scale
+    def points(size):
         return size * scale * 72 / fig.dpi
 
     def text(x, y, string, size, color=INK, bold=False, ha="left", va="top"):
@@ -172,198 +187,197 @@ def render(fig, hover=None):
                        fontweight="bold" if bold else "normal", ha=ha, va=va,
                        fontfamily=FONT)
 
-    def card(x, y, w, h, color=CARD, radius=14):
+    def box(x, y, w, h, color, radius=12):
         ax.add_patch(FancyBboxPatch(
             (x, y), w, h, boxstyle=f"round,pad=0,rounding_size={radius}",
             linewidth=0, facecolor=color))
 
-    # ---------- header ----------
-    text(MARGIN, 30, TITLE, 32, bold=True)
-    text(MARGIN, 80, SUBTITLE, 16, INK_SOFT)
+    pad = 26
+    inner = W - 2 * pad
+    box(0, 0, W, H, CARD, radius=16)
 
-    # ---------- the four steps ----------
-    text(MARGIN, 134, "A GOOD WAY TO EXPLORE", 11.5, INK_FAINT, bold=True)
-    text(W - MARGIN, 134, "Click a step to open its tab", 11.5, INK_FAINT, ha="right")
+    y = pad
+    text(pad, y, SCORE_TITLE, 19, bold=True)
+    y += 46
+    for label, grade, color, label_color in SCORE_ROWS:
+        box(pad, y, 76, 36, color, radius=9)
+        text(pad + 38, y + 18, label, 14, label_color, bold=True, ha="center", va="center")
+        text(pad + 94, y + 18, grade, 14, INK, va="center")
+        y += 46
 
-    gap = 30
-    card_w = (W - 2 * MARGIN - 3 * gap) / 4
-    step_y, step_h = 160, 186
-    rects = []
-    for i, step in enumerate(STEPS):
-        x = MARGIN + i * (card_w + gap)
-        card(x, step_y, card_w, step_h, CARD_HOVER if hover == i else CARD)
-        rects.append((x, step_y, x + card_w, step_y + step_h, i))
-
-        ax.add_patch(Circle((x + 32, step_y + 34), 16, color=ACCENT_DARK, lw=0))
-        text(x + 32, step_y + 34, str(i + 1), 16, "white", bold=True,
-             ha="center", va="center")
-
-        inner = card_w - 36
-        y = step_y + 64
-        for line in wrap(step["title"], 15.5, inner, bold=True):
-            text(x + 18, y, line, 15.5, bold=True)
-            y += 22
-        y += 4
-        for line in wrap(step["body"], 12.5, inner):
-            text(x + 18, y, line, 12.5, INK_SOFT)
-            y += 18
-        text(x + 18, step_y + step_h - 18, f"{step['tab']}  \u203a", 12.5,
-             ACCENT_DARK, bold=True, va="bottom")
-
-        if i < len(STEPS) - 1:
-            text(x + card_w + gap / 2, step_y + step_h / 2, "\u203a", 28,
-                 INK_FAINT, ha="center", va="center")
-
-    # ---------- how to read what you see ----------
-    text(MARGIN, 384, "HOW TO READ WHAT YOU SEE", 11.5, INK_FAINT, bold=True)
-
-    gap = 22
-    box_w = (W - 2 * MARGIN - 2 * gap) / 3
-    box_y, box_h = 410, 256
-    inner = box_w - 40
-    for i in range(3):
-        card(MARGIN + i * (box_w + gap), box_y, box_w, box_h)
-
-    # -- card 1: scores --
-    x = MARGIN + 20
-    y = box_y + 20
-    text(x, y, "Reading a score", 16, bold=True)
-    y += 32
-    for line in wrap(SCORE_TEXT, 12.5, inner):
-        text(x, y, line, 12.5, INK_SOFT)
-        y += 18
-    y += 14
-    chip_w, chip_h, chip_gap = 62, 40, 8
-    for j, (label, grade, color, label_color) in enumerate(SCORE_CHIPS):
-        cx = x + j * (chip_w + chip_gap)
-        card(cx, y, chip_w, chip_h, color, radius=9)
-        text(cx + chip_w / 2, y + chip_h / 2, label, 13.5, label_color,
-             bold=True, ha="center", va="center")
-        text(cx + chip_w / 2, y + chip_h + 6, f"Grade {grade}", 11.5, INK_SOFT,
-             ha="center")
-    y += chip_h + 36
-    for line in wrap(SCORE_NOTE, 12, inner):
-        text(x, y, line, 12, INK_FAINT)
-        y += 17
-
-    # -- card 2: violations and codes --
-    x = MARGIN + box_w + gap + 20
-    y = box_y + 20
-    text(x, y, "Violations and codes", 16, bold=True)
+    y += 6
+    ax.plot([pad, W - pad], [y, y], color="#E6DDD4", linewidth=1)
+    y += 22
+    text(pad, y, FLAG_TITLE, 17, bold=True)
     y += 34
     for name, color, meaning in FLAGS:
-        ax.add_patch(Circle((x + 6, y + 8), 5.5, color=color, lw=0))
-        text(x + 20, y, name, 12.5, bold=True)
-        text(x + 20 + text_width(name, 12.5, True) + 8, y, meaning, 12.5, INK_SOFT)
+        ax.add_patch(Circle((pad + 6, y + 9), 6, color=color, lw=0))
+        text(pad + 22, y, name, 14, bold=True)
         y += 24
-    y += 14
-    text(x, y, "COMMON CODES", 10.5, INK_FAINT, bold=True)
-    y += 24
-    for code, description, critical in CODES:
-        color = CRITICAL_COLOR if critical else NONCRITICAL_COLOR
-        ax.add_patch(Circle((x + 6, y + 8), 5.5, color=color, lw=0))
-        text(x + 20, y, code, 12.5, bold=True)
-        text(x + 66, y, description, 12.5, INK_SOFT)
-        y += 25
-
-    # -- card 3: good to know --
-    x = MARGIN + 2 * (box_w + gap) + 20
-    y = box_y + 20
-    text(x, y, "Good to know", 16, bold=True)
-    y += 34
-    for note in NOTES:
-        ax.add_patch(Circle((x + 4, y + 8), 3, color=INK_FAINT, lw=0))
-        for line in wrap(note, 12.5, inner - 18):
-            text(x + 18, y, line, 12.5, INK_SOFT)
+        for line in wrap(meaning, 12.5, inner - 22):
+            text(pad + 22, y, line, 12.5, INK_SOFT)
             y += 18
-        y += 9
+        y += 12
 
-    return rects
+    text(pad, H - pad, SCORE_NOTE, 11.5, INK_FAINT, va="bottom")
+    return fig
 
 
 # ----------------------------------------------------------------------
-# Tab jumping
+# Right side: the searchable code list
 # ----------------------------------------------------------------------
-def _find_notebook(widget):
-    while widget is not None:
-        if isinstance(widget, ttk.Notebook):
-            return widget
-        widget = getattr(widget, "master", None)
-    return None
+def _setup_styles(parent):
+    """Custom ttk styles (names start with Ref.) so other tabs are not affected."""
+    try:
+        style = ttk.Style(parent)
+        style.configure("Ref.TFrame", background=BG)
+        style.configure("RefCard.TFrame", background=CARD)
+        style.configure("Ref.TLabel", background=BG, foreground=INK, font=(FONT, 10))
+        style.configure("RefTitle.TLabel", background=BG, foreground=INK,
+                        font=(FONT, 20, "bold"))
+        style.configure("RefHead.TLabel", background=BG, foreground=INK,
+                        font=(FONT, 15, "bold"))
+        style.configure("RefHint.TLabel", background=BG, foreground=INK_SOFT,
+                        font=(FONT, 10))
+        style.configure("RefCount.TLabel", background=BG, foreground=INK_FAINT,
+                        font=(FONT, 9))
+        style.configure("RefDetailTitle.TLabel", background=CARD, foreground=INK,
+                        font=(FONT, 14, "bold"))
+        style.configure("RefDetail.TLabel", background=CARD, foreground=INK_SOFT,
+                        font=(FONT, 12))
+        style.configure("Ref.Treeview", rowheight=28, font=(FONT, 10),
+                        background=BG, fieldbackground=BG, foreground=INK,
+                        borderwidth=0)
+        style.configure("Ref.Treeview.Heading", font=(FONT, 10, "bold"),
+                        foreground=INK_SOFT)
+        style.map("Ref.Treeview",
+                  background=[("selected", CARD_SELECTED)],
+                  foreground=[("selected", INK)])
+    except tk.TclError:
+        pass  # worst case: default look
 
 
-def _go_to_tab(widget, keys):
-    """Select the first tab whose title contains one of the keys (in order)."""
-    notebook = _find_notebook(widget)
-    if notebook is None:
-        return False
-    titles = [(tab, notebook.tab(tab, "text").lower()) for tab in notebook.tabs()]
-    for key in keys:
-        for tab, title in titles:
-            if key in title:
-                notebook.select(tab)
-                return True
-    return False
+def _build_lookup(parent, rows):
+    """The search box, the code list and the detail card."""
+    frame = ttk.Frame(parent, style="Ref.TFrame")
+
+    ttk.Label(frame, text=LOOKUP_TITLE, style="RefHead.TLabel").pack(anchor="w")
+    ttk.Label(frame, text=LOOKUP_HINT, style="RefHint.TLabel").pack(
+        anchor="w", pady=(2, 8))
+
+    if not rows:
+        ttk.Label(frame, text="Violation codes are not available in the loaded data.",
+                  style="RefHint.TLabel").pack(anchor="w", pady=20)
+        return frame
+
+    search_var = tk.StringVar()
+    entry = ttk.Entry(frame, textvariable=search_var, font=(FONT, 12))
+    entry.pack(fill="x")
+    count_var = tk.StringVar()
+    ttk.Label(frame, textvariable=count_var, style="RefCount.TLabel").pack(
+        anchor="w", pady=(4, 6))
+
+    # ---- code list ----
+    list_frame = ttk.Frame(frame, style="Ref.TFrame")
+    list_frame.pack(fill="both", expand=True)
+    tree = ttk.Treeview(list_frame, columns=("code", "flag", "description"),
+                        show="headings", selectmode="browse", style="Ref.Treeview")
+    tree.heading("code", text="Code", anchor="w")
+    tree.heading("flag", text="Type", anchor="w")
+    tree.heading("description", text="What it means", anchor="w")
+    tree.column("code", width=70, stretch=False, anchor="w")
+    tree.column("flag", width=100, stretch=False, anchor="w")
+    tree.column("description", width=420, stretch=True, anchor="w")
+    tree.tag_configure("Critical", foreground=CRITICAL_COLOR)
+    tree.tag_configure("Not critical", foreground=NONCRITICAL_COLOR)
+    tree.tag_configure("Not applicable", foreground=INK_SOFT)
+    scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    tree.pack(side="left", fill="both", expand=True)
+
+    # ---- detail card ----
+    detail = ttk.Frame(frame, style="RefCard.TFrame", padding=(16, 12))
+    detail.pack(fill="x", pady=(10, 0))
+    detail_title = ttk.Label(detail, style="RefDetailTitle.TLabel")
+    detail_title.pack(anchor="w")
+    detail_text = ttk.Label(detail, style="RefDetail.TLabel", justify="left",
+                            wraplength=560)
+    detail_text.pack(anchor="w", pady=(4, 0))
+    detail.bind("<Configure>",
+                lambda event: detail_text.config(wraplength=max(220, event.width - 40)))
+
+    by_code = {row["code"]: row for row in rows}
+
+    def show(row):
+        if row is None:
+            detail_title.config(text="No matching code")
+            detail_text.config(text="Try a different code or word.")
+            return
+        flag = f"  \u00b7  {row['flag']}" if row["flag"] else ""
+        detail_title.config(text=f"{row['code']}{flag}")
+        detail_text.config(text=row["description"])
+
+    def populate(query=""):
+        tree.delete(*tree.get_children())
+        matches = filter_codes(rows, query)
+        for row in matches:
+            tree.insert("", "end", iid=row["code"],
+                        values=(row["code"], row["flag"], row["description"]),
+                        tags=(row["flag"],))
+        count_var.set(f"{len(matches)} of {len(rows)} codes")
+        if matches:
+            tree.selection_set(matches[0]["code"])
+            tree.see(matches[0]["code"])
+        show(matches[0] if matches else None)
+
+    def on_select(_event=None):
+        selected = tree.selection()
+        if selected:
+            show(by_code.get(selected[0]))
+
+    tree.bind("<<TreeviewSelect>>", on_select)
+    search_var.trace_add("write", lambda *_args: populate(search_var.get()))
+    entry.bind("<Escape>", lambda _event: search_var.set(""))
+    populate()
+    return frame
 
 
 # ----------------------------------------------------------------------
 # The panel
 # ----------------------------------------------------------------------
 def build_panel(parent, inspection_df=None):
-    """Build the intro page. The data frame is not needed, it is accepted so
-    that this tab is built the same way as the others."""
-    frame = ttk.Frame(parent)
+    """Build the guide page. The shared inspection data feeds the code lookup."""
+    _setup_styles(parent)
+    frame = ttk.Frame(parent, style="Ref.TFrame")
 
-    fig = Figure(figsize=(11, 7), facecolor=BG)
-    canvas = FigureCanvasTkAgg(fig, master=frame)
-    widget = canvas.get_tk_widget()
-    widget.pack(fill="both", expand=True)
+    ttk.Label(frame, text=TITLE, style="RefTitle.TLabel").pack(
+        anchor="w", padx=22, pady=(16, 14))
 
-    state = {"hover": None, "rects": []}
+    body = ttk.Frame(frame, style="Ref.TFrame")
+    body.pack(fill="both", expand=True, padx=22, pady=(0, 18))
 
-    def redraw():
-        state["rects"] = render(fig, state["hover"])
-        canvas.draw_idle()
+    # left: what the scores mean
+    figure = Figure(figsize=(3.9, 5.0), facecolor=BG)
+    canvas = FigureCanvasTkAgg(figure, master=body)
+    canvas.get_tk_widget().pack(side="left", fill="y")
+    canvas.mpl_connect("resize_event",
+                       lambda _event: (render_scores(figure), canvas.draw_idle()))
+    render_scores(figure)
 
-    def step_at(event):
-        if event.xdata is None or event.ydata is None:
-            return None
-        for x0, y0, x1, y1, index in state["rects"]:
-            if x0 <= event.xdata <= x1 and y0 <= event.ydata <= y1:
-                return index
-        return None
-
-    def on_motion(event):
-        index = step_at(event)
-        if index != state["hover"]:
-            state["hover"] = index
-            widget.config(cursor="hand2" if index is not None else "")
-            redraw()
-
-    def on_leave(_event):
-        if state["hover"] is not None:
-            state["hover"] = None
-            widget.config(cursor="")
-            redraw()
-
-    def on_click(event):
-        index = step_at(event)
-        if index is not None:
-            _go_to_tab(frame, STEPS[index]["keys"])
-
-    canvas.mpl_connect("resize_event", lambda _event: redraw())
-    canvas.mpl_connect("motion_notify_event", on_motion)
-    canvas.mpl_connect("figure_leave_event", on_leave)
-    canvas.mpl_connect("button_press_event", on_click)
-
-    redraw()
+    # right: code lookup
+    try:
+        rows = build_code_table(inspection_df)
+    except Exception:  # never let a data quirk break the whole app
+        rows = []
+    _build_lookup(body, rows).pack(side="left", fill="both", expand=True, padx=(26, 0))
     return frame
 
 
 def main():
     root = tk.Tk()
-    root.title("Intro")
-    root.geometry("1100x720")
+    root.title("Scores and codes")
+    root.geometry("1150x700")
     build_panel(root).pack(fill="both", expand=True)
     root.mainloop()
 
