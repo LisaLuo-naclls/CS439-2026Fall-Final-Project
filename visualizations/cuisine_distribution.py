@@ -198,16 +198,25 @@ def focus_order(stats, metric="count"):
 FOCUS_SCALES = {
     "share": {
         "norm": lambda v: math.sqrt(v / 0.25),  # square root keeps small shares apart
+        # "norm": lambda v: v / 0.25,            # linear (before)
         "ticks": [(0, "0"), (0.01, "1%"), (0.05, "5%"), (0.10, "10%"),
                   (0.15, "15%"), (0.25, "25%+")],
         "title": "Share of the borough's restaurants",
         "caption": "Same scale for all cuisines (square root)  |  gray = none",
     },
     "count": {
+         # --- AFTER: log scale (current) --- 
         "norm": lambda v: math.log1p(v) / math.log1p(2500),  # log: counts span 1 to 2,400
         "ticks": [(1, "1"), (10, "10"), (100, "100"), (1000, "1k"), (2500, "2.5k+")],
         "title": "Number of restaurants",
         "caption": "Same scale for all cuisines (log)  |  gray = none",
+
+               
+        # --- BEFORE: linear scale (comment the 3 lines above, uncomment these 3) ---
+        # "norm": lambda v: v / 2500,
+        # "ticks": [(0, "0"), (500, "500"), (1000, "1k"), (1500, "1.5k"), (2000, "2k"), (2500, "2.5k+")],
+        # "title": "Number of restaurants",
+        # "caption": "Same scale for all cuisines (linear)  |  gray = none",
     },
 }
 FOCUS_T_MIN = 0.12  # use the colormap from 0.12 to 1.0 (skip the near-white end)

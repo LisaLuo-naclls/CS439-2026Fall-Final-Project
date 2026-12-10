@@ -46,9 +46,9 @@ TITLE = "Scores and codes"
 SCORE_TITLE = "What the scores mean"
 # (range shown in the chip, grade text, chip color, chip text color)
 SCORE_ROWS = [
-    ("\u226413", "Grade A", "#1a9850", "white"),
-    ("14\u201327", "Grade B", "#fee08b", "#2B2622"),
-    ("28+", "Grade C", "#f46d43", "white"),
+    ("\u226413", "Grade A", "#63A91F", "#2B2622"),
+    ("14\u201327", "Grade B", "#F7D85C", "#2B2622"),
+    ("28+", "Grade C", "#7A0000", "white"),
 ]
 SCORE_NOTE = "Grades N, Z and P mean not graded yet."
 
